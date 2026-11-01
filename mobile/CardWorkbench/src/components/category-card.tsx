@@ -47,6 +47,7 @@ export function CategoryCard({
             key={task.id}
             task={task}
             compact
+            onEdit={(id) => router.push({ pathname: '/add-task', params: { task: String(id) } })}
             onToggleCompleted={onToggleCompleted}
             onToggleStarred={onToggleStarred}
           />

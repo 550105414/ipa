@@ -11,6 +11,14 @@ async function readJson(relativePath) {
   return JSON.parse(await readFile(new URL(relativePath, projectRoot), 'utf8'));
 }
 
+test('both install-package workflows remain manual-only; ordinary pushes never start a build', async () => {
+  for (const file of ['build.yaml', 'build-android.yaml']) {
+    const workflow = await readFile(new URL(`../../.github/workflows/${file}`, projectRoot), 'utf8');
+    assert.match(workflow, /^on:\r?\n  workflow_dispatch:\r?\n\s*\r?\npermissions:/m, file);
+    assert.doesNotMatch(workflow, /^\s+(push|pull_request|schedule|workflow_run|workflow_call):/m, file);
+  }
+});
+
 test('Expo iOS release configuration stays pinned', async () => {
   const appConfig = await readJson('app.json');
   const packageJson = await readJson('package.json');
@@ -20,16 +28,16 @@ test('Expo iOS release configuration stays pinned', async () => {
   );
 
   assert.equal(appConfig.expo.name, '工作台');
-  assert.equal(appConfig.expo.version, '1.6.0');
+  assert.equal(appConfig.expo.version, '1.6.1');
   assert.equal(appConfig.expo.ios.bundleIdentifier, 'com.xiaoke.salesworkspace');
-  assert.equal(appConfig.expo.ios.buildNumber, '14');
+  assert.equal(appConfig.expo.ios.buildNumber, '15');
   assert.equal(appConfig.expo.ios.infoPlist.CFBundleDisplayName, '工作台');
   assert.equal(buildProperties?.[1]?.ios?.deploymentTarget, '16.1');
   assert.ok(appConfig.expo.plugins.includes('expo-sqlite'));
   assert.match(packageJson.dependencies.expo, /^~55\./);
-  assert.equal(packageJson.version, '1.6.0');
-  assert.equal(packageLock.version, '1.6.0');
-  assert.equal(packageLock.packages[''].version, '1.6.0');
+  assert.equal(packageJson.version, '1.6.1');
+  assert.equal(packageLock.version, '1.6.1');
+  assert.equal(packageLock.packages[''].version, '1.6.1');
   const iosWorkflow = await readFile(new URL('../../.github/workflows/build.yaml', projectRoot), 'utf8');
   assert.ok(iosWorkflow.includes(`APP_BUILD: "${appConfig.expo.ios.buildNumber}"`));
   assert.ok(iosWorkflow.includes(`APP_VERSION: ${appConfig.expo.version}`));

@@ -12,7 +12,8 @@
     <TextView android:id="@+id/cardworkbench_widget_task_title"
       android:layout_width="match_parent" android:layout_height="wrap_content"
       android:textSize="14sp" android:textColor="#1B2027" android:fontFamily="sans-serif-medium"
-      android:singleLine="true" android:ellipsize="end" android:includeFontPadding="false" />
+      android:maxLines="3" android:ellipsize="end" android:includeFontPadding="false"
+      android:breakStrategy="simple" android:hyphenationFrequency="none" />
     <TextView android:id="@+id/cardworkbench_widget_task_date"
       android:layout_width="match_parent" android:layout_height="wrap_content"
       android:layout_marginTop="2dp" android:textSize="10sp" android:textColor="#5E88B0"

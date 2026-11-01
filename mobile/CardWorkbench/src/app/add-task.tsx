@@ -1,6 +1,6 @@
 import { DateTimePicker as ExpoDateTimePicker } from '@expo/ui/datetimepicker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -49,20 +49,25 @@ const repeatOptions: { value: TaskRepeatRule; label: string }[] = [
 
 export default function AddTaskScreen() {
   const router = useRouter();
+  const exitEditor = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/plan');
+  };
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{
     category?: string | string[];
     task?: string | string[];
   }>();
-  const { categories, tasks, addTask, updateTask } = useTodos();
+  const { categories, tasks, isLoading, errorMessage, addTask, updateTask } = useTodos();
   const requestedCategory = Array.isArray(params.category) ? params.category[0] : params.category;
   const requestedTask = Array.isArray(params.task) ? params.task[0] : params.task;
+  const isEditing = params.task !== undefined;
   const taskId = useMemo(() => {
-    if (!requestedTask) {
+    if (!requestedTask || !/^[1-9]\d*$/.test(requestedTask)) {
       return null;
     }
     const parsed = Number(requestedTask);
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+    return Number.isSafeInteger(parsed) ? parsed : null;
   }, [requestedTask]);
   const editingTask = useMemo(
     () => (taskId === null ? null : tasks.find((task) => task.id === taskId) ?? null),
@@ -85,10 +90,11 @@ export default function AddTaskScreen() {
   const [repeatRule, setRepeatRule] = useState<TaskRepeatRule>('none');
   const [isStarred, setIsStarred] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
-  const [didInitializeEditingTask, setDidInitializeEditingTask] = useState(false);
+  const [initializedTaskId, setInitializedTaskId] = useState<number | null>(null);
+  const saveInFlight = useRef(false);
 
   useEffect(() => {
-    if (!editingTask || didInitializeEditingTask) {
+    if (!editingTask || initializedTaskId === editingTask.id) {
       return;
     }
 
@@ -97,23 +103,26 @@ export default function AddTaskScreen() {
     setCategoryId(editingTask.categoryId);
     setSelectedDueDate(dateFromLocalDateKey(editingTask.dueAt));
     setOriginalDueAt(editingTask.dueAt);
+    setDidChangeDate(false);
+    setShowDatePicker(false);
+    setShowTimePicker(false);
     const originalDate = dateFromLocalDateKey(editingTask.dueAt);
     const hasTime = Boolean(editingTask.dueAt && editingTask.dueAt.trim().length > 10);
     setIncludeTime(hasTime);
     if (originalDate && hasTime) setSelectedTime(originalDate);
     setRepeatRule(editingTask.repeatRule ?? 'none');
     setIsStarred(editingTask.isStarred);
-    setDidInitializeEditingTask(true);
-  }, [didInitializeEditingTask, editingTask]);
+    setInitializedTaskId(editingTask.id);
+  }, [initializedTaskId, editingTask]);
 
   useEffect(() => {
-    if (taskId !== null && !didInitializeEditingTask) {
+    if (isEditing && initializedTaskId !== taskId) {
       return;
     }
     if (categories[0] && !categories.some((category) => category.id === categoryId)) {
       setCategoryId(categories[0].id);
     }
-  }, [categories, categoryId, didInitializeEditingTask, taskId]);
+  }, [categories, categoryId, initializedTaskId, isEditing, taskId]);
 
   const dueAt = resolveEditedDueAt(originalDueAt, selectedDueDate, didChangeDate, includeTime);
   const selectedDateKey = selectedDueDate ? toLocalDateKey(selectedDueDate) : null;
@@ -165,6 +174,12 @@ export default function AddTaskScreen() {
   }, [selectedDateKey]);
 
   const handleSave = async () => {
+    // A ref closes the interval before React commits disabled button state.
+    if (saveInFlight.current) return;
+    if (isEditing && (!editingTask || initializedTaskId !== taskId)) {
+      Alert.alert('待办尚不可编辑', '请等待加载完成；若待办已移除，请返回列表。');
+      return;
+    }
     if (!title.trim()) {
       Alert.alert('还差一点', '请先填写待办标题。');
       return;
@@ -174,7 +189,9 @@ export default function AddTaskScreen() {
       return;
     }
 
+    saveInFlight.current = true;
     setIsSaving(true);
+    let saved = false;
     try {
       let reminderWarning: string | null = null;
       const reminderDate = getTaskReminderDate(dueAt);
@@ -205,14 +222,38 @@ export default function AddTaskScreen() {
       } else {
         await addTask(input);
       }
-      router.back();
+      saved = true;
+      exitEditor();
       if (reminderWarning) Alert.alert('提醒需要设置', reminderWarning);
     } catch (error) {
       Alert.alert('保存失败', error instanceof Error ? error.message : '请稍后重试。');
     } finally {
-      setIsSaving(false);
+      if (!saved) {
+        saveInFlight.current = false;
+        setIsSaving(false);
+      }
     }
   };
+
+  // An edit link must never silently become an empty create form, including
+  // notification/deep links received before the SQLite task list has loaded.
+  if (isLoading || (isEditing && (!editingTask || initializedTaskId !== taskId))) {
+    const waiting = isLoading || (editingTask !== null && initializedTaskId !== taskId);
+    return (
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        style={styles.screen}
+        contentContainerStyle={[styles.scrollContent, { paddingTop: insets.top + 28, paddingBottom: insets.bottom + 28 }]}>
+        <Text selectable style={styles.headerTitle}>{isEditing ? '编辑待办' : '新增待办'}</Text>
+        <Text selectable style={styles.helpText}>
+          {waiting ? '正在读取本机待办…' : errorMessage ?? '这条待办不存在或已被移除，请返回列表后重新选择。'}
+        </Text>
+        <Pressable accessibilityRole="button" onPress={exitEditor} style={styles.headerButton}>
+          <Text style={styles.cancelText}>返回列表</Text>
+        </Pressable>
+      </ScrollView>
+    );
+  }
 
   return (
     <KeyboardAvoidingView
@@ -229,12 +270,13 @@ export default function AddTaskScreen() {
         <View style={styles.header}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => router.back()}
+            disabled={isSaving}
+            onPress={exitEditor}
             style={({ pressed }) => [styles.headerButton, { opacity: pressed ? 0.55 : 1 }]}>
             <Text style={styles.cancelText}>取消</Text>
           </Pressable>
           <Text selectable style={styles.headerTitle}>
-            {taskId === null ? '新增待办' : '编辑待办'}
+            {isEditing ? '编辑待办' : '新增待办'}
           </Text>
           <Pressable
             accessibilityRole="button"
@@ -249,7 +291,7 @@ export default function AddTaskScreen() {
           <TextInput
             accessibilityLabel="待办标题"
             autoFocus={taskId === null}
-            maxLength={80}
+            maxLength={Math.max(80, editingTask?.title.length ?? 0)}
             onChangeText={setTitle}
             placeholder="要做什么？"
             placeholderTextColor="#A1A1A8"
@@ -261,7 +303,7 @@ export default function AddTaskScreen() {
           <View style={styles.inputSeparator} />
           <TextInput
             accessibilityLabel="备注"
-            maxLength={240}
+            maxLength={Math.max(240, editingTask?.notes?.length ?? 0)}
             multiline
             onChangeText={setNotes}
             placeholder="添加备注（可选）"

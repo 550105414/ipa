@@ -27,7 +27,7 @@ test('Android widget defaults to 2×2 and can resize down without the old 180dp 
   assert.doesNotMatch(info, /180dp/);
 });
 
-test('compact XML stays aligned with native line-height budget and single-line task fields', () => {
+test('compact XML wraps titles without shrinking text and keeps due dates separate', () => {
   assert.match(card, /android:padding="12dp"/);
   assert.match(card, /android:minHeight="26dp"/);
   assert.match(card, /android:text="全部" android:textSize="18sp"/);
@@ -39,14 +39,34 @@ test('compact XML stays aligned with native line-height budget and single-line t
   for (const [id, size] of [['title', 14], ['date', 10]]) {
     const field = view(row, `cardworkbench_widget_task_${id}`);
     assert.match(field, new RegExp(`android:textSize="${size}sp"`));
-    assert.match(field, /android:singleLine="true"/);
     assert.match(field, /android:ellipsize="end"/);
   }
+  const title = view(row, 'cardworkbench_widget_task_title');
+  assert.doesNotMatch(title, /android:singleLine="true"/);
+  assert.match(title, /android:maxLines="3"/);
+  assert.match(title, /android:breakStrategy="simple"/);
+  assert.match(title, /android:hyphenationFrequency="none"/);
+  assert.match(view(row, 'cardworkbench_widget_task_date'), /android:singleLine="true"/);
   assert.match(view(row, 'cardworkbench_widget_task_date'), /android:layout_marginTop="2dp"/);
   assert.match(view(row, 'cardworkbench_widget_task_circle'), /android:textSize="18sp"/);
   assert.match(budget, /PADDING = 12f/);
   assert.match(budget, /maxOf\(26f, line\(18f, scale\), line\(12f, scale\) \+ 6f\)/);
-  assert.match(budget, /line\(14f, scale\).*2f \+ line\(10f, scale\)/);
+  assert.match(budget, /lines \* line\(14f, scale\).*2f \+ line\(10f, scale\)/);
+  assert.match(budget, /TITLE_MAX_LINES = 3/);
+});
+
+test('native font measurement budgets Chinese and emoji wrapping with the same TextView style', () => {
+  assert.match(provider, /TextPaint\(\)/);
+  assert.match(provider, /Typeface\.create\("sans-serif-medium", Typeface\.NORMAL\)/);
+  assert.match(provider, /COMPLEX_UNIT_SP, 14f, metrics/);
+  assert.match(provider, /StaticLayout\.Builder\.obtain\(task\.title/);
+  assert.match(provider, /\.setIncludePad\(false\)/);
+  assert.match(provider, /\.setBreakStrategy\(Layout\.BREAK_STRATEGY_SIMPLE\)/);
+  assert.match(provider, /\.setHyphenationFrequency\(Layout\.HYPHENATION_FREQUENCY_NONE\)/);
+  assert.match(provider, /\.setMaxLines\(TodoWidgetLayout\.TITLE_MAX_LINES\)/);
+  assert.match(provider, /setInt\(R\.id\.cardworkbench_widget_task_title, "setMaxLines", TodoWidgetLayout\.TITLE_MAX_LINES\)/);
+  assert.match(provider, /setContentDescription\(R\.id\.cardworkbench_widget_task_row, "\$\{task\.title\}/);
+  assert.match(provider, /TodoWidgetLayout\.titleWidthDp\(side, fontScale, task\.starred\)/);
 });
 
 test('transparent outer layouts center the white card instead of painting the whole launcher slot', () => {
@@ -82,7 +102,8 @@ test('provider sizes both white-card axes in DIP on API 31+, with public padding
 
 test('provider renders only square-budgeted rows without changing due filtering, snapshot or alarms', () => {
   assert.match(provider, /val side = square\.budgetSideDp/);
-  assert.match(provider, /TodoWidgetLayout\.plan\(side, fontScale, tasks\.map \{ it\.dueAt != null \}\)/);
+  assert.match(provider, /tasks\.take\(6\)\.map \{ titleLineCount\(context, it, side, fontScale\) \}/);
+  assert.match(provider, /TodoWidgetLayout\.plan\(side, fontScale, tasks\.map \{ it\.dueAt != null \}, titleLines\)/);
   assert.match(provider, /TodoWidgetLayout\.showHeaderCount\(side, fontScale, tasks\.size\)/);
   assert.match(provider, /tasks\.take\(layout\.visibleCount\)/);
   assert.match(provider, /filter \{ it\.isVisible\(now\) \}/);

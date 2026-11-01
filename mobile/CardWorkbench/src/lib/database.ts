@@ -477,10 +477,12 @@ export async function insertTask(database: SQLiteDatabase, input: NewTodoInput) 
 }
 
 export async function updateTask(database: SQLiteDatabase, input: UpdateTodoInput) {
+  if (!Number.isSafeInteger(input.id) || input.id <= 0) throw new Error('待办编号无效，请返回后重新打开。');
+  if (!input.title.trim()) throw new Error('请填写待办标题。');
   const updatedAt = new Date().toISOString();
   // An omitted repeatRule preserves the existing local rule for older callers.
   if (input.repeatRule !== undefined) validateRepeatRule(input.repeatRule, input.dueAt);
-  await enqueueLocalWrite(database, () => database.runAsync(
+  const result = await enqueueLocalWrite(database, () => database.runAsync(
     `UPDATE todo_items
      SET metadata_initialized = 1, title = ?,
          notes = ?,
@@ -521,6 +523,9 @@ export async function updateTask(database: SQLiteDatabase, input: UpdateTodoInpu
     updatedAt,
     input.id,
   ));
+  // The record may have been removed by a sync while its edit screen was open.
+  // Do not report a successful save or create a replacement with a different ID.
+  if (result.changes !== 1) throw new Error('这条待办已不存在，请返回列表重新确认。');
 }
 
 export async function toggleTaskStar(database: SQLiteDatabase, id: number) {

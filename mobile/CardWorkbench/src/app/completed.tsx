@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,6 +11,7 @@ import { useTodos } from '@/providers/todo-provider';
 import { colors, layout } from '@/theme/colors';
 
 export default function CompletedScreen() {
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const [selectedCategory, setSelectedCategory] = useState('all');
   const { categories, tasks, isLoading, errorMessage, refresh, toggleCompleted, toggleStarred } =
@@ -105,6 +107,7 @@ export default function CompletedScreen() {
                       task={task}
                       showCategory
                       showCompletedDate
+                      onEdit={(id) => router.push({ pathname: '/add-task', params: { task: String(id) } })}
                       onToggleCompleted={(id) => void toggleCompleted(id)}
                       onToggleStarred={(id) => void toggleStarred(id)}
                     />

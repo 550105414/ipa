@@ -9,10 +9,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
 import android.util.SizeF
 import android.util.TypedValue
 import android.view.View
@@ -106,7 +111,8 @@ class TodoWidgetProvider : AppWidgetProvider() {
       views.removeAllViews(R.id.cardworkbench_widget_rows)
       val side = square.budgetSideDp
       val fontScale = context.resources.configuration.fontScale.coerceAtLeast(1f)
-      val layout = TodoWidgetLayout.plan(side, fontScale, tasks.map { it.dueAt != null })
+      val titleLines = tasks.take(6).map { titleLineCount(context, it, side, fontScale) }
+      val layout = TodoWidgetLayout.plan(side, fontScale, tasks.map { it.dueAt != null }, titleLines)
       // Both text width and row height use the square card, never the taller launcher slot.
       views.setViewVisibility(R.id.cardworkbench_widget_icon, if (TodoWidgetLayout.showHeaderIcon(side, fontScale)) View.VISIBLE else View.GONE)
       views.setViewVisibility(R.id.cardworkbench_widget_count, if (TodoWidgetLayout.showHeaderCount(side, fontScale, tasks.size)) View.VISIBLE else View.GONE)
@@ -114,8 +120,10 @@ class TodoWidgetProvider : AppWidgetProvider() {
       tasks.take(layout.visibleCount).forEach { task ->
         val row = RemoteViews(context.packageName, R.layout.cardworkbench_widget_row)
         row.setTextViewText(R.id.cardworkbench_widget_task_title, task.title)
+        row.setInt(R.id.cardworkbench_widget_task_title, "setMaxLines", TodoWidgetLayout.TITLE_MAX_LINES)
+        row.setContentDescription(R.id.cardworkbench_widget_task_row, "${task.title}，点击编辑待办")
         row.setTextColor(R.id.cardworkbench_widget_task_circle, accent(task.accent))
-        row.setViewVisibility(R.id.cardworkbench_widget_task_circle, if (side < 150 && fontScale > 1.3f) View.GONE else View.VISIBLE)
+        row.setViewVisibility(R.id.cardworkbench_widget_task_circle, if (TodoWidgetLayout.showTaskCircle(side, fontScale)) View.VISIBLE else View.GONE)
         row.setTextViewText(R.id.cardworkbench_widget_task_star, if (task.starred) "★" else "")
         row.setViewVisibility(R.id.cardworkbench_widget_task_star, if (task.starred) View.VISIBLE else View.GONE)
         val due = task.dueLabel()
@@ -137,6 +145,25 @@ class TodoWidgetProvider : AppWidgetProvider() {
       views.setTextViewText(R.id.cardworkbench_widget_footer, "还有 ${layout.remainingCount} 项 · 点击查看")
       views.setViewVisibility(R.id.cardworkbench_widget_footer, if (layout.showFooter) View.VISIBLE else View.GONE)
       return views
+    }
+
+    private fun titleLineCount(context: Context, task: WidgetTask, side: Int, fontScale: Float): Int {
+      val metrics = context.resources.displayMetrics
+      val paint = TextPaint().apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, metrics)
+      }
+      // Native text layout handles Chinese, emoji and word wrapping. A small
+      // width reserve accommodates integer-pixel rounding in launcher hosts.
+      val widthPx = (TodoWidgetLayout.titleWidthDp(side, fontScale, task.starred) * metrics.density).toInt().coerceAtLeast(1)
+      return StaticLayout.Builder.obtain(task.title, 0, task.title.length, paint, (widthPx - 2).coerceAtLeast(1))
+        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+        .setIncludePad(false)
+        .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+        .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+        .setMaxLines(TodoWidgetLayout.TITLE_MAX_LINES)
+        .setEllipsize(TextUtils.TruncateAt.END)
+        .build().lineCount.coerceAtLeast(1)
     }
 
     private fun accent(raw: String): Int = try {

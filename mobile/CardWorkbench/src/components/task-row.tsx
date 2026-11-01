@@ -13,7 +13,7 @@ type TaskRowProps = {
   showCompletedDate?: boolean;
   onToggleCompleted: (id: number) => void;
   onToggleStarred: (id: number) => void;
-  onEditDate?: (id: number) => void;
+  onEdit: (id: number) => void;
 };
 
 export function TaskRow({
@@ -23,7 +23,7 @@ export function TaskRow({
   showCompletedDate = false,
   onToggleCompleted,
   onToggleStarred,
-  onEditDate,
+  onEdit,
 }: TaskRowProps) {
   const isCompleted = Boolean(task.completedAt);
   const dueLabel = formatDueDate(task.dueAt);
@@ -47,20 +47,24 @@ export function TaskRow({
         {isCompleted ? <SymbolIcon name="checkmark" color={colors.white} size={11} /> : null}
       </Pressable>
 
-      <View style={styles.content}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`编辑待办：${task.title}`}
+        accessibilityHint="修改标题、备注、分组、日期和提醒时间"
+        onPress={() => onEdit(task.id)}
+        style={({ pressed }) => [styles.content, { opacity: pressed ? 0.6 : 1 }]}>
         {showCompletedDate ? (
-          <Text selectable style={styles.completedDate}>
+          <Text style={styles.completedDate}>
             {formatCompletedDate(task.completedAt)}
           </Text>
         ) : null}
         <Text
-          selectable
-          numberOfLines={compact ? 2 : 1}
+          numberOfLines={2}
           style={[styles.title, compact && styles.compactTitle, isCompleted && styles.completedTitle]}>
           {task.title}
         </Text>
         {task.notes ? (
-          <Text selectable numberOfLines={1} style={styles.notes}>
+          <Text numberOfLines={1} style={styles.notes}>
             {task.notes}
           </Text>
         ) : null}
@@ -69,13 +73,13 @@ export function TaskRow({
             {dueLabel ? (
               <View style={styles.dueRow}>
                 <SymbolIcon name="calendar" color={task.categoryColor} size={12} />
-                <Text selectable style={[styles.dueText, { color: task.categoryColor }]}>
+                <Text style={[styles.dueText, { color: task.categoryColor }]}>
                   {dueLabel}
                 </Text>
               </View>
             ) : null}
             {task.label ? (
-              <Text selectable style={[styles.label, { color: task.categoryColor, backgroundColor: task.categoryTint }]}>
+              <Text style={[styles.label, { color: task.categoryColor, backgroundColor: task.categoryTint }]}>
                 {task.label}
               </Text>
             ) : null}
@@ -89,30 +93,26 @@ export function TaskRow({
             ) : null}
           </View>
         ) : null}
-      </View>
+      </Pressable>
 
       <View style={styles.trailing}>
-        <View style={styles.trailingActions}>
-          {onEditDate ? (
+        <View style={[styles.trailingActions, compact && styles.compactActions]}>
             <Pressable
-              accessibilityLabel={`${task.dueAt ? '修改' : '添加'}日期：${task.title}`}
+              accessibilityLabel={`编辑内容和日期：${task.title}`}
               accessibilityRole="button"
-              hitSlop={7}
-              onPress={() => onEditDate(task.id)}
-              style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1, padding: 3 })}>
+              onPress={() => onEdit(task.id)}
+              style={({ pressed }) => [styles.actionButton, compact && styles.compactActionButton, { opacity: pressed ? 0.5 : 1 }]}>
               <SymbolIcon
-                name={task.dueAt ? 'calendar.circle.fill' : 'calendar.badge.plus'}
-                color={task.dueAt ? task.categoryColor : colors.secondaryLabel}
-                size={21}
+                name="pencil"
+                color={task.categoryColor}
+                size={compact ? 16 : 20}
               />
             </Pressable>
-          ) : null}
           <Pressable
             accessibilityLabel={task.isStarred ? `取消星标：${task.title}` : `添加星标：${task.title}`}
             accessibilityRole="button"
-            hitSlop={8}
             onPress={() => onToggleStarred(task.id)}
-            style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1, padding: 2 })}>
+            style={({ pressed }) => [styles.actionButton, compact && styles.compactActionButton, { opacity: pressed ? 0.5 : 1 }]}>
             <SymbolIcon
               name={task.isStarred ? 'star.fill' : 'star'}
               color={task.isStarred ? task.categoryColor : '#B9B9BF'}
@@ -158,6 +158,8 @@ const styles = StyleSheet.create({
   content: {
     flex: 1,
     minWidth: 0,
+    minHeight: 44,
+    justifyContent: 'center',
   },
   title: {
     color: colors.label,
@@ -217,7 +219,20 @@ const styles = StyleSheet.create({
   trailingActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 0,
+  },
+  compactActions: {
+    flexDirection: 'column',
+  },
+  actionButton: {
+    minWidth: 40,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  compactActionButton: {
+    minWidth: 28,
+    minHeight: 30,
   },
   categoryName: {
     maxWidth: 58,

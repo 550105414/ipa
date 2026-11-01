@@ -27,7 +27,7 @@ type PlanSectionProps = {
   tasks: TodoTask[];
   onToggleCompleted: (id: number) => void;
   onToggleStarred: (id: number) => void;
-  onEditDate: (id: number) => void;
+  onEdit: (id: number) => void;
 };
 
 function PlanSection({
@@ -36,7 +36,7 @@ function PlanSection({
   tasks,
   onToggleCompleted,
   onToggleStarred,
-  onEditDate,
+  onEdit,
 }: PlanSectionProps) {
   if (tasks.length === 0) {
     return null;
@@ -59,7 +59,7 @@ function PlanSection({
             <TaskRow
               task={task}
               showCategory
-              onEditDate={onEditDate}
+              onEdit={onEdit}
               onToggleCompleted={onToggleCompleted}
               onToggleStarred={onToggleStarred}
             />
@@ -165,7 +165,11 @@ export default function PlanScreen() {
               ? `最近写入 ${new Date(widgetUpdatedAt).toLocaleTimeString('zh-CN', { hour12: false })} · 当前到期 ${syncMetrics.widgetCount} 条。未到时间的待办保留在 App 中，到时间才显示。`
               : '添加、编辑和完成待办后会自动更新小组件数据。')}
           </Text>
-          <Text style={styles.widgetFeedbackCopy}>数据写入成功不代表桌面已重绘；实际刷新由 iOS 调度。</Text>
+          <Text style={styles.widgetFeedbackCopy}>
+            {process.env.EXPO_OS === 'android'
+              ? '数据写入成功不代表桌面已重绘；实际刷新仍受桌面启动器与系统后台限制影响。'
+              : '数据写入成功不代表桌面已重绘；实际刷新由 iOS 调度。'}
+          </Text>
         </View>
         <ReminderStatusCard />
         <ScreenState
@@ -181,7 +185,7 @@ export default function PlanScreen() {
                 title={section.title}
                 color={section.color}
                 tasks={pendingTasks.filter((task) => getDueSection(task.dueAt) === section.key)}
-                onEditDate={(id) =>
+                onEdit={(id) =>
                   router.push({ pathname: '/add-task', params: { task: String(id) } })
                 }
                 onToggleCompleted={(id) => void toggleCompleted(id)}

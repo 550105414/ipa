@@ -141,3 +141,39 @@ test('if next-occurrence insertion fails, completion rolls back with no lost tas
   assert.equal(rows.length, 1);
   assert.equal(rows[0].completed_at, null);
 });
+
+test('editing existing content retains its identity, completion history and precise date on either platform', async (t) => {
+  const db = createDatabase(t);
+  await databaseFunctions.migrateDatabase(db);
+  const original = input({ dueAt: '2096-11-07T12:00:00+08:00', repeatRule: 'none' });
+  const { lastInsertRowId: id } = await databaseFunctions.insertTask(db, original);
+  await databaseFunctions.toggleTaskCompletion(db, id);
+  await db.runAsync("UPDATE todo_items SET remote_id = 'existing-cloud-id', sync_state = 'synced', label = '原标签' WHERE id = ?", id);
+  const before = await db.getFirstAsync('SELECT * FROM todo_items WHERE id = ?', id);
+  await databaseFunctions.updateTask(db, { ...original, id, title: ' 修改后的待办 ',
+    notes: '修改后的备注', categoryId: 'work', isStarred: false });
+  const after = await db.getFirstAsync('SELECT * FROM todo_items WHERE id = ?', id);
+  assert.equal((await databaseFunctions.getTasks(db)).length, 1);
+  for (const field of ['id', 'remote_id', 'created_at', 'completed_at', 'label', 'due_at', 'metadata_raw_due_at', 'metadata_core_due_at']) {
+    assert.equal(after[field], before[field], `preserve ${field}`);
+  }
+  assert.equal(after.title, '修改后的待办');
+  assert.equal(after.notes, '修改后的备注');
+  assert.equal(after.category_id, 'work');
+  assert.equal(after.is_starred, 0);
+  assert.equal(after.sync_state, 'pending');
+});
+
+test('editing a deleted or invalid task fails instead of claiming success or recreating it', async (t) => {
+  const db = createDatabase(t);
+  await databaseFunctions.migrateDatabase(db);
+  const { lastInsertRowId: id } = await databaseFunctions.insertTask(db, input());
+  await assert.rejects(databaseFunctions.updateTask(db, { ...input(), id, title: '  ' }), /标题/);
+  for (const invalid of [0, -1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(databaseFunctions.updateTask(db, { ...input(), id: invalid }), /编号/);
+  }
+  assert.equal((await databaseFunctions.getTasks(db))[0].title, input().title);
+  await db.runAsync('DELETE FROM todo_items WHERE id = ?', id);
+  await assert.rejects(databaseFunctions.updateTask(db, { ...input(), id }), /已不存在/);
+  assert.equal((await databaseFunctions.getTasks(db)).length, 0);
+});

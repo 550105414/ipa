@@ -37,6 +37,10 @@ def verify(archive, platform):
             raise ValueError(f"Empty DOM HTML: {html}")
         has_icons = False
         has_styles = False
+        # Names exposed by the Expo DOM bridge are part of its public message
+        # contract and survive JS mangling. Look across all scripts linked by
+        # this HTML, rather than assuming a specific file name or chunk layout.
+        missing_actions = {b"onAddTodo", b"onEditTodo", b"onCompleteTodo"}
         for suffix, ref in parser.assets:
             if not ref or not re.fullmatch(r"(?:\./)?_expo/static/[\w./-]+", ref) or ".." in PurePosixPath(ref).parts:
                 raise ValueError("Unexpected non-local DOM resource")
@@ -46,13 +50,15 @@ def verify(archive, platform):
             blob = archive.read(asset)  # also verifies ZIP CRC
             if not blob.strip():
                 raise ValueError(f"Empty DOM asset: {asset}")
-            if suffix == ".js" and blob.count(b"data:image/png;base64,") >= 100:
-                has_icons = True
+            if suffix == ".js":
+                missing_actions = {name for name in missing_actions if name not in blob}
+                if blob.count(b"data:image/png;base64,") >= 100:
+                    has_icons = True
             if suffix == ".css" and b".aa-glyph" in blob:
                 has_styles = True
-        has_atlas |= has_icons and has_styles
+        has_atlas |= has_icons and has_styles and not missing_actions
     if not has_atlas:
-        raise ValueError("Atlas UI, stylesheet or bundled platform icons missing")
+        raise ValueError("Atlas todo actions, stylesheet or bundled platform icons missing")
 
 
 if __name__ == "__main__":
@@ -61,4 +67,4 @@ if __name__ == "__main__":
     package = args.parse_args().package
     with ZipFile(package) as archive:
         verify(archive, package.suffix.lower())
-    print("Verified offline Atlas HTML, JS, stylesheet and platform icons inside", package.name)
+    print("Verified offline Atlas HTML, JS, todo actions, stylesheet and platform icons inside", package.name)

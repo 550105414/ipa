@@ -8,6 +8,7 @@ import { makeSyncDocument, syncFingerprint, syncRecordKey, validateSyncDocument,
 type CategoryRow = { id: string; name: string; color: string; tint: string; icon: string; sort_order: number };
 type TaskRow = {
   id: number; remote_id: string | null; notes: string | null; label: string | null;
+  atlas_platform: string | null;
   category_id: string; is_starred: number; due_at: string | null; repeat_rule: SyncTask['repeatRule'];
   recurrence_anchor_due_at: string | null; recurrence_parent_id: number | null; metadata_initialized: number;
   metadata_core_due_at: string | null;
@@ -76,7 +77,7 @@ async function storeEncryptedBaseline(database: SQLiteDatabase, scope: string, r
 export async function captureAccountSyncSnapshot(database: SQLiteDatabase, guard: () => Promise<void> = async () => undefined, mode: AccountSyncMode = 'all'): Promise<AccountSyncSnapshot> {
   await guard();
   const revision = await getAccountSyncLocalRevision(database);
-  const taskRows = mode === 'credentials-only' ? [] : await database.getAllAsync<TaskRow>('SELECT id, remote_id, notes, label, category_id, is_starred, due_at, repeat_rule, recurrence_anchor_due_at, recurrence_parent_id, metadata_initialized, metadata_core_due_at, metadata_raw_due_at FROM todo_items');
+  const taskRows = mode === 'credentials-only' ? [] : await database.getAllAsync<TaskRow>('SELECT id, remote_id, notes, label, category_id, is_starred, due_at, repeat_rule, recurrence_anchor_due_at, recurrence_parent_id, metadata_initialized, metadata_core_due_at, metadata_raw_due_at, atlas_platform FROM todo_items');
   const todoCategories = mode === 'credentials-only' ? [] : await database.getAllAsync<CategoryRow>('SELECT * FROM todo_categories');
   const credentialCategories = await database.getAllAsync<CategoryRow>('SELECT * FROM credential_categories');
   const credentials = await getCredentials(database, guard);
@@ -92,6 +93,7 @@ export async function captureAccountSyncSnapshot(database: SQLiteDatabase, guard
     if (!task.remote_id || !task.metadata_initialized) continue;
     records.push({ kind: 'task', id: task.remote_id, deleted: false, data: {
       notes: task.notes, label: task.label, categoryId: task.category_id, isStarred: task.is_starred === 1,
+      ...(task.atlas_platform !== null ? { atlasPlatform: task.atlas_platform } : {}),
       dueAt: task.due_at, repeatRule: task.repeat_rule, recurrenceAnchorDueAt: task.recurrence_anchor_due_at,
       coreDueAt: task.metadata_raw_due_at === task.due_at ? task.metadata_core_due_at ?? localDueToRemote(task.due_at) : localDueToRemote(task.due_at),
       recurrenceParentRemoteId: task.recurrence_parent_id === null ? null : tasksById.get(task.recurrence_parent_id)?.remote_id ?? null,
@@ -194,8 +196,8 @@ export async function applyAccountSyncDocument(database: SQLiteDatabase, scope: 
         const repeatRule = dueAt ? task.repeatRule : 'none';
         const anchor = repeatRule === 'none' ? null : sameDueInstant ? task.recurrenceAnchorDueAt : dueAt;
         const parentId = task.recurrenceParentRemoteId ? tasksByRemote.get(task.recurrenceParentRemoteId)?.id ?? null : null;
-        await transaction.runAsync(`UPDATE todo_items SET notes=?, label=?, category_id=?, is_starred=?, due_at=?, repeat_rule=?, recurrence_anchor_due_at=?, recurrence_parent_id=?, metadata_initialized=1, metadata_core_due_at=?, metadata_raw_due_at=? WHERE remote_id=?`,
-        task.notes, task.label, task.categoryId, task.isStarred ? 1 : 0, dueAt, repeatRule, anchor, parentId, currentCoreDue, dueAt, record.id);
+        await transaction.runAsync(`UPDATE todo_items SET notes=?, label=?, category_id=?, is_starred=?, due_at=?, repeat_rule=?, recurrence_anchor_due_at=?, recurrence_parent_id=?, metadata_initialized=1, metadata_core_due_at=?, metadata_raw_due_at=?, atlas_platform=? WHERE remote_id=?`,
+        task.notes, task.label, task.categoryId, task.isStarred ? 1 : 0, dueAt, repeatRule, anchor, parentId, currentCoreDue, dueAt, task.atlasPlatform ?? null, record.id);
         actual.set(syncRecordKey(record), { ...record, data: { ...task, dueAt, repeatRule, recurrenceAnchorDueAt: anchor, coreDueAt: currentCoreDue } });
       }
     }

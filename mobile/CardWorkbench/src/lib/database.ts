@@ -4,7 +4,7 @@ import { localDueToRemote, parseTodoDueDate } from '@/lib/date';
 import { getNextRecurringDueAt } from '@/lib/task-recurrence';
 import type { NewTodoInput, RepeatRule, TodoCategory, TodoTask, UpdateTodoInput } from '@/types/todo';
 
-const DATABASE_VERSION = 7;
+const DATABASE_VERSION = 8;
 
 // Short local writes, including completion + generation of its next occurrence,
 // run in order. An exclusive transaction never races another local mutation.
@@ -34,6 +34,7 @@ type TodoRow = {
   title: string;
   notes: string | null;
   label: string | null;
+  atlas_platform: string | null;
   category_id: string;
   category_name: string;
   category_color: string;
@@ -333,6 +334,12 @@ export async function migrateDatabase(database: SQLiteDatabase) {
     }
   }
 
+  if (currentVersion < 8) {
+    const columns = await database.getAllAsync<{ name: string }>('PRAGMA table_info(todo_items)');
+    if (!columns.some(column => column.name === 'atlas_platform')) {
+      await database.execAsync('ALTER TABLE todo_items ADD COLUMN atlas_platform TEXT;');
+    }
+  }
   await database.execAsync(`PRAGMA user_version = ${DATABASE_VERSION};`);
 }
 
@@ -415,6 +422,7 @@ export async function getTasks(database: SQLiteDatabase): Promise<TodoTask[]> {
       task.title,
       task.notes,
       task.label,
+      task.atlas_platform,
       task.category_id,
       category.name AS category_name,
       category.color AS category_color,
@@ -442,6 +450,7 @@ export async function getTasks(database: SQLiteDatabase): Promise<TodoTask[]> {
     title: row.title,
     notes: row.notes,
     label: row.label,
+    atlasPlatform: row.atlas_platform,
     categoryId: row.category_id,
     categoryName: row.category_name,
     categoryColor: row.category_color,
@@ -458,11 +467,12 @@ export async function getTasks(database: SQLiteDatabase): Promise<TodoTask[]> {
 
 export async function insertTask(database: SQLiteDatabase, input: NewTodoInput) {
   const repeatRule = validateRepeatRule(input.repeatRule ?? 'none', input.dueAt);
+  const platform = normalizeAtlasPlatform(input.atlasPlatform);
   const updatedAt = new Date().toISOString();
   return enqueueLocalWrite(database, () => database.runAsync(
     `INSERT INTO todo_items
-      (title, notes, category_id, is_starred, due_at, repeat_rule, recurrence_anchor_due_at, updated_at, metadata_initialized, metadata_core_due_at, metadata_raw_due_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      (title, notes, category_id, is_starred, due_at, repeat_rule, recurrence_anchor_due_at, updated_at, metadata_initialized, metadata_core_due_at, metadata_raw_due_at, atlas_platform)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
     input.title.trim(),
     input.notes?.trim() || null,
     input.categoryId,
@@ -473,12 +483,14 @@ export async function insertTask(database: SQLiteDatabase, input: NewTodoInput) 
     updatedAt,
     localDueToRemote(input.dueAt),
     input.dueAt,
+    platform,
   ));
 }
 
 export async function updateTask(database: SQLiteDatabase, input: UpdateTodoInput) {
   if (!Number.isSafeInteger(input.id) || input.id <= 0) throw new Error('待办编号无效，请返回后重新打开。');
   if (!input.title.trim()) throw new Error('请填写待办标题。');
+  const platform = normalizeAtlasPlatform(input.atlasPlatform);
   const updatedAt = new Date().toISOString();
   // An omitted repeatRule preserves the existing local rule for older callers.
   if (input.repeatRule !== undefined) validateRepeatRule(input.repeatRule, input.dueAt);
@@ -486,6 +498,7 @@ export async function updateTask(database: SQLiteDatabase, input: UpdateTodoInpu
     `UPDATE todo_items
      SET metadata_initialized = 1, title = ?,
          notes = ?,
+         atlas_platform = CASE WHEN ? = 1 THEN ? ELSE atlas_platform END,
          category_id = ?,
          is_starred = ?,
          metadata_core_due_at = CASE WHEN ? IS NULL THEN NULL
@@ -504,6 +517,8 @@ export async function updateTask(database: SQLiteDatabase, input: UpdateTodoInpu
      WHERE id = ?`,
     input.title.trim(),
     input.notes?.trim() || null,
+    input.atlasPlatform === undefined ? 0 : 1,
+    platform,
     input.categoryId,
     input.isStarred ? 1 : 0,
     input.dueAt,
@@ -540,16 +555,18 @@ export async function toggleTaskStar(database: SQLiteDatabase, id: number) {
   ));
 }
 
-export async function toggleTaskCompletion(database: SQLiteDatabase, id: number) {
+export async function toggleTaskCompletion(database: SQLiteDatabase, id: number, onlyIfPending = false) {
   await enqueueLocalWrite(database, () => database.withExclusiveTransactionAsync(async (transaction) => {
     await transaction.execAsync('PRAGMA busy_timeout = 5000;');
     // Take the write lock before reading so a cloud write cannot invalidate the
     // snapshot between reading a task and updating/generating its occurrence.
-    await transaction.runAsync('UPDATE todo_items SET id = id WHERE id = ?', id);
+    const lock = await transaction.runAsync('UPDATE todo_items SET id = id WHERE id = ? AND (? = 0 OR completed_at IS NULL)', id, onlyIfPending ? 1 : 0);
+    if (!lock.changes) return;
     const task = await transaction.getFirstAsync<{
       title: string;
       notes: string | null;
       label: string | null;
+      atlas_platform: string | null;
       category_id: string;
       is_starred: number;
       due_at: string | null;
@@ -557,7 +574,7 @@ export async function toggleTaskCompletion(database: SQLiteDatabase, id: number)
       repeat_rule: RepeatRule;
       recurrence_anchor_due_at: string | null;
     }>('SELECT * FROM todo_items WHERE id = ?', id);
-    if (!task) return;
+    if (!task || (onlyIfPending && task.completed_at !== null)) return;
 
     const now = new Date();
     const updatedAt = now.toISOString();
@@ -575,11 +592,17 @@ export async function toggleTaskCompletion(database: SQLiteDatabase, id: number)
     // existing child untouched, even if the user has edited or completed it.
     await transaction.runAsync(`INSERT OR IGNORE INTO todo_items
       (title, notes, label, category_id, is_starred, due_at, repeat_rule,
-       recurrence_anchor_due_at, recurrence_parent_id, created_at, updated_at, metadata_initialized, metadata_core_due_at, metadata_raw_due_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+       recurrence_anchor_due_at, recurrence_parent_id, created_at, updated_at, metadata_initialized, metadata_core_due_at, metadata_raw_due_at, atlas_platform)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
     task.title, task.notes, task.label, task.category_id, task.is_starred, nextDueAt,
-    task.repeat_rule, task.recurrence_anchor_due_at ?? task.due_at, id, updatedAt, updatedAt, localDueToRemote(nextDueAt), nextDueAt);
+    task.repeat_rule, task.recurrence_anchor_due_at ?? task.due_at, id, updatedAt, updatedAt, localDueToRemote(nextDueAt), nextDueAt, task.atlas_platform);
   }));
+}
+
+function normalizeAtlasPlatform(value: string | null | undefined): string | null {
+  if (value == null) return null;
+  if (typeof value !== 'string' || value.trim().length > 120) throw new Error('关联平台名称不能超过 120 个字符。');
+  return value.trim() || null;
 }
 
 function validateRepeatRule(repeatRule: RepeatRule, dueAt: string | null): RepeatRule {

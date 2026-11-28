@@ -62,6 +62,7 @@ async function editor(patch = {}) {
       Alert: { alert: (...args) => state.alerts.push(args) } },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
     '@/components/symbol-icon': { SymbolIcon: 'SymbolIcon' },
+    '@/components/task-atlas-platform': { TaskAtlasPlatform: 'TaskAtlasPlatform' },
     '@/lib/date': date,
     '@/providers/todo-provider': { useTodos: () => ({ ...state,
       updateTask: async (input) => { state.updates.push(input); await state.update?.(); },
@@ -128,6 +129,109 @@ test('editing title and notes saves existing ID and preserves exact timestamp, r
     dueAt: '2099-11-07T12:00:27+08:00', repeatRule: 'monthly', isStarred: true }]);
   assert.equal(fixture.state.adds.length, 0);
   assert.equal(fixture.state.backs, 1);
+});
+
+const platformField = tree => findAll(tree, node => node.type === 'TaskAtlasPlatform')[0].props;
+test('new task uses optional trimmed Atlas platform, rejecting missing, repeated or oversized route parameters', async () => {
+  for (const [params, expected] of [[{ atlasPlatform: '  GitHub  ' }, 'GitHub'], [{}, null],
+    [{ atlasPlatform: ['Apple', 'QQ'] }, null], [{ atlasPlatform: 'a'.repeat(121) }, null]]) {
+    const fixture = await editor({ params });
+    const tree = fixture.render();
+    assert.equal(platformField(tree).value, expected);
+    control(tree, '待办标题').props.onChangeText('虚构测试待办');
+    button(fixture.render(), '添加待办').props.onPress();
+    await flush();
+    assert.equal(fixture.state.adds[0].atlasPlatform, expected);
+  }
+});
+
+test('existing task ignores the incoming platform; cancelling, changing and unlinking do not affect other fields', async () => {
+  for (const [selection, save] of [['自定义平台', false], ['自定义平台', true], [null, true]]) {
+    const fixture = await editor({ params: { task: '7', atlasPlatform: '错误的预选' }, tasks: [task({ atlasPlatform: '旧平台' })] });
+    const field = platformField(fixture.render());
+    assert.equal(field.value, '旧平台');
+    field.onChange(selection);
+    const tree = fixture.render();
+    assert.equal(platformField(tree).value, selection);
+    button(tree, save ? '保存修改' : '取消').props.onPress();
+    await flush();
+    assert.equal(fixture.state.updates.length, save ? 1 : 0);
+    if (save) {
+      assert.equal(fixture.state.updates[0].atlasPlatform, selection);
+      assert.equal(fixture.state.updates[0].dueAt, task().dueAt);
+      assert.equal(fixture.state.updates[0].repeatRule, task().repeatRule);
+    }
+  }
+});
+
+test('platform picker reads only public labels on demand and drops locked or stale results', async t => {
+  const slots = [], sql = [], chosen = [];
+  let cursor = 0, valid = true, revoke, cleanup, focus, release;
+  const react = {
+    useState(initial) {
+      const i = cursor++;
+      slots[i] ??= { value: initial };
+      return [slots[i].value, value => { slots[i].value = value; }];
+    },
+    useRef(initial) { const i = cursor++; return slots[i] ??= { current: initial }; },
+    useCallback: callback => callback,
+  };
+  const db = { async getAllAsync(query) {
+    sql.push(query);
+    return new Promise(resolve => { release = resolve; });
+  } };
+  const { TaskAtlasPlatform } = await loadTypeScript('src/components/task-atlas-platform.tsx', {
+    react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'expo-sqlite': { useSQLiteContext: () => db },
+    'expo-router': { useFocusEffect: effect => { focus = effect; } },
+    'react-native': { ...native, AppState: { addEventListener: () => ({ remove() {} }) } },
+    '@/lib/face-id-session': { loadValidFaceIdSession: async () => valid ? Date.now() + 15000 : null,
+      subscribeToFaceIdSessionRevocation: fn => { revoke = fn; return () => {}; } },
+    '@/theme/colors': theme,
+  });
+  const render = () => { cursor = 0; return TaskAtlasPlatform({ value: null, onChange: v => chosen.push(v), disabled: false }); };
+  let tree = render();
+  cleanup = focus(); t.after(cleanup);
+  assert.equal(sql.length, 0, 'ordinary editor must not enumerate vault platforms');
+  valid = false;
+  control(tree, '选择平台').props.onPress(); await flush();
+  assert.equal(sql.length, 0, 'locked sessions must not read platform names');
+  valid = true;
+  control(render(), '重试读取平台').props.onPress(); await flush();
+  assert.match(sql[0], /SELECT DISTINCT platform_name, 0 AS source_order FROM credential_entries/);
+  assert.match(sql[0], /SELECT DISTINCT atlas_platform AS platform_name,[\s\S]+FROM todo_items WHERE atlas_platform IS NOT NULL/);
+  assert.doesNotMatch(sql[0], /encrypted_payload|password|account_id|website|\*/i);
+  revoke();
+  release([{ platform_name: '过期响应' }]); await flush();
+  assert.equal(control(render(), '关联平台：过期响应'), undefined);
+  control(render(), '选择平台').props.onPress(); await flush();
+  release([{ platform_name: ' GitHub ' }, { platform_name: 'github' }, { platform_name: '自定义邮箱' }]); await flush();
+  tree = render();
+  assert.ok(control(tree, '关联平台：GitHub'));
+  assert.equal(control(tree, '关联平台：github'), undefined);
+  control(tree, '搜索星图平台').props.onChangeText('  gIThub ');
+  tree = render();
+  assert.ok(control(tree, '关联此平台：GitHub'));
+  assert.equal(control(tree, '关联此平台：gIThub'), undefined);
+  assert.deepEqual(chosen, []);
+  control(tree, '搜索星图平台').props.onChangeText('定义');
+  tree = render();
+  assert.equal(control(tree, '关联平台：GitHub'), undefined);
+  control(tree, '关联平台：自定义邮箱').props.onPress();
+  assert.deepEqual(chosen, ['自定义邮箱']);
+  assert.equal(control(render(), '搜索星图平台'), undefined);
+  control(render(), '选择平台').props.onPress(); await flush();
+  release([]); await flush();
+  tree = render();
+  const search = control(tree, '搜索星图平台');
+  assert.equal(search.props.maxLength, 120);
+  search.props.onChangeText('   ');
+  assert.equal(control(render(), '关联此平台：'), undefined);
+  search.props.onChangeText('z'.repeat(121));
+  assert.equal(control(render(), '关联此平台：' + 'z'.repeat(121)), undefined);
+  search.props.onChangeText('  无账号的测试平台  ');
+  assert.deepEqual(chosen, ['自定义邮箱'], 'draft alone must not bind a platform');
+  control(render(), '关联此平台：无账号的测试平台').props.onPress();
+  assert.deepEqual(chosen, ['自定义邮箱', '无账号的测试平台']);
 });
 
 test('home cards, plan and completed screens all open the existing task editor by ID', async () => {

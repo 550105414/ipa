@@ -5,6 +5,7 @@ import { loadTypeScript } from './helpers/load-typescript.mjs';
 
 const atlas = await loadTypeScript('src/lib/credential-atlas-bindings.ts');
 const atlasHome = await loadTypeScript('src/lib/atlas-home-model.ts', { './credential-atlas-bindings': atlas });
+const atlasTodos = await loadTypeScript('src/lib/atlas-todos.ts', { './date': await loadTypeScript('src/lib/date.ts') });
 
 const deferred = () => {
   let resolve, reject;
@@ -63,6 +64,7 @@ async function screenFixture(path, patch = {}) {
       return slots[index].value;
     },
     useEffect(callback) { effects.push(callback); },
+    useLayoutEffect(callback) { callback(); },
     useSyncExternalStore: () => state.status,
   };
   const vaultSync = async (db, resolution, conflictContext) => { state.vaultCalls.push({ db, resolution, conflictContext }); await state.synchronize?.(); };
@@ -82,6 +84,7 @@ async function screenFixture(path, patch = {}) {
     '@/components/account-sync-card': { AccountSyncCard: 'AccountSyncCard' },
     '@/components/atlas-home-dom': { default: 'AtlasHome' },
     '@/lib/atlas-home-model': atlasHome,
+    '@/lib/atlas-todos': atlasTodos,
     '@/lib/credential-atlas-bindings': atlas,
     '@/lib/credential-vault': { getCredentials: () => state.readEntries?.() ?? Promise.resolve([entry('本机平台')]), getCredentialCategories: async () => [], getCredential: () => state.readEntry?.() ?? Promise.resolve(entry('本机平台')), deleteCredential: async () => undefined },
     '@/lib/account-sync-events': { subscribeAccountSyncChanges: (callback) => { state.listeners.add(callback); return () => state.listeners.delete(callback); } },
@@ -89,7 +92,9 @@ async function screenFixture(path, patch = {}) {
       getAccountSyncStatus: () => state.status, subscribeAccountSyncStatus: () => () => {}, configureAccountSyncPassword: async () => {}, changeAccountSyncPassword: async () => {}, forgetAccountSyncPassword: async () => {} },
     '@/lib/face-id-session': { loadValidFaceIdSession: async () => state.locked ? null : Date.now()+10000, subscribeToFaceIdSessionRevocation: () => () => {},
       subscribeToFaceIdSessionGranted: (callback) => { state.grants.add(callback); return () => state.grants.delete(callback); } },
-    '@/providers/todo-provider': { useTodos: () => ({ refresh: async () => { state.refreshCalls += 1; await state.refresh?.(); } }) },
+    '@/providers/todo-provider': { useTodos: () => ({ refresh: async () => { state.refreshCalls += 1; await state.refresh?.(); },
+      tasks: state.tasks ?? [], isLoading: state.loadingTodos ?? false, errorMessage: state.todoError ?? null,
+      completeTask: async id => { (state.completed ??= []).push(id); await state.onComplete?.(); } }) },
     '@/theme/colors': { colors: new Proxy({}, { get: () => '#000000' }), layout: { horizontalPadding: 16 } },
   });
   return {
@@ -148,6 +153,39 @@ test('password entry opens Atlas immediately with local rows before cloud comple
   await view.onOpen('entry-1');
   assert.equal(fixture.state.routes.length, 3);
   assert.equal(atlasSurface(fixture), null);
+});
+
+test('Atlas todo actions are scoped to visible records and use the native editor and one-way completion', async () => {
+  const saving = deferred();
+  const fixture = await screenFixture('src/app/passwords.tsx', {
+    tasks: [
+      { id: 3, title: '示例任务', dueAt: '2001-01-01', completedAt: null },
+      { id: 4, title: '私有未来事项', dueAt: '2099-01-01', completedAt: null, notes: '不传入网页' },
+      { id: 5, title: '平台事项', dueAt: null, atlasPlatform: 'GitHub', completedAt: null },
+    ],
+    onComplete: () => saving.promise,
+  });
+  fixture.render(); fixture.focus();
+  try {
+    await eventually(() => atlasSurface(fixture)?.props.todos.length === 2);
+    const original = atlasSurface(fixture).props;
+    assert.equal(original.todoState, 'ready');
+    assert.doesNotMatch(JSON.stringify(original.todos), /私有未来事项|不传入网页/);
+    await original.onAddTodo('未知服务'); await original.onEditTodo(4); await assert.rejects(original.onCompleteTodo(4));
+    assert.equal(fixture.state.routes, undefined);
+    assert.equal(fixture.state.completed, undefined);
+    await original.onAddTodo('GitHub'); await original.onEditTodo(3);
+    assert.deepEqual(fixture.state.routes, [{ pathname:'/add-task', params:{ atlasPlatform:'GitHub' } }, { pathname:'/add-task', params:{ task:'3' } }]);
+    const repeated = Promise.allSettled([original.onCompleteTodo(3), original.onCompleteTodo(3)]);
+    await eventually(() => fixture.state.completed?.length === 1);
+    saving.resolve(); assert.deepEqual((await repeated).map(r => r.status).sort(), ['fulfilled', 'rejected']);
+    assert.deepEqual(fixture.state.completed, [3]);
+    fixture.state.tasks = []; atlasSurface(fixture);
+    await original.onEditTodo(3); await assert.rejects(original.onCompleteTodo(3));
+    assert.equal(fixture.state.routes.length, 2);
+    fixture.blur(); await original.onAddTodo('');
+    assert.equal(fixture.state.routes.length, 2);
+  } finally { saving.resolve(); fixture.blur(); }
 });
 
 test('password list import supersedes stale decrypt reads and blurred reads cannot repopulate the screen', async () => {

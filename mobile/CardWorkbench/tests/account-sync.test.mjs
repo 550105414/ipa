@@ -202,7 +202,7 @@ test('reject malformed identities before import and never allow legacy writers t
   for (const invalid of [null, {}, [], ['x'], [{ kind: 'unsupported', value: 'x' }], [{ kind: 'qq', value: '12345678', password: 'x' }], Array(17).fill({ kind: 'qq', value: '12345678' })]) {
     assert.throws(() => model.validateSyncDocument({ version: 2, records: [credential({ secret: { ...secret, bindings: invalid } })] }), /绑定/);
   }
-  assert.throws(() => model.validateSyncDocument({ version: 3, records: [] }), /不兼容/);
+  assert.throws(() => model.validateSyncDocument({ version: 4, records: [] }), /不兼容/);
 });
 
 test('deletion tombstones survive sync and prevent credential resurrection', async (t) => {
@@ -241,6 +241,34 @@ test('full task metadata uses remote identities, preserves date-only semantics a
   const exported = (await storage.captureAccountSyncSnapshot(db)).document.records.find((record) => record.kind === 'task');
   assert.equal(exported.id, 'remote-shared');
   assert.deepEqual(exported.data, taskData);
+});
+
+test('Atlas links survive encrypted full sync between independent devices, and unlink without a v3 downgrade', async t => {
+  const a = await storageFixture(t), b = await storageFixture(t);
+  const input = { title: '续订', categoryId: 'work', isStarred: false, dueAt: null };
+  const { lastInsertRowId: id } = await databaseApi.insertTask(a.db, { ...input, atlasPlatform: ' Synthetic Service ' });
+  await a.db.runAsync("UPDATE todo_items SET remote_id='shared-platform-task' WHERE id=?", id);
+  await b.db.runAsync("INSERT INTO todo_items (title, category_id, remote_id) VALUES ('续订','work','shared-platform-task')");
+  const first = (await a.storage.captureAccountSyncSnapshot(a.db)).document;
+  const record = first.records.find(r => r.kind === 'task');
+  assert.equal(first.version, 3);
+  assert.equal(record.data.atlasPlatform, 'Synthetic Service');
+  for (const version of [1,2]) assert.throws(() => model.validateSyncDocument({ ...first, version }), /关联平台/);
+  for (const invalid of ['', ' padded', null, { id: 'no' }, 'x'.repeat(121)]) {
+    assert.throws(() => model.validateSyncDocument({ version: 3, records: [{ ...record, data: { ...record.data, atlasPlatform: invalid } }] }), /关联平台/);
+  }
+  const envelope = await crypto.encryptSyncDocument(password, scope, first, rng);
+  assert.equal(JSON.stringify(envelope).includes(record.data.atlasPlatform), false);
+  const downloaded = await crypto.decryptSyncDocument(password, scope, envelope);
+  await b.storage.applyAccountSyncDocument(b.db, scope, 1, await b.storage.captureAccountSyncSnapshot(b.db), downloaded);
+  assert.equal((await databaseApi.getTasks(b.db))[0].atlasPlatform, record.data.atlasPlatform);
+  await databaseApi.updateTask(a.db, { ...input, id, atlasPlatform: null });
+  const cleared = (await a.storage.captureAccountSyncSnapshot(a.db)).document;
+  const merged = model.mergeSyncDocuments(cleared, downloaded, downloaded.records.map(baseline));
+  assert.equal(merged.version, 3);
+  assert.equal('atlasPlatform' in merged.records.find(r => r.kind === 'task').data, false);
+  await b.storage.applyAccountSyncDocument(b.db, scope, 2, await b.storage.captureAccountSyncSnapshot(b.db), merged);
+  assert.equal((await databaseApi.getTasks(b.db))[0].atlasPlatform, null);
 });
 
 test('new local edits abort stale imports and a transaction failure rolls back all imported rows', async (t) => {

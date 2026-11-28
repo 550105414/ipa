@@ -15,6 +15,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SymbolIcon } from '@/components/symbol-icon';
+import { TaskAtlasPlatform } from '@/components/task-atlas-platform';
 import {
   dateFromLocalDateKey,
   dateKeyFromNow,
@@ -57,11 +58,17 @@ export default function AddTaskScreen() {
   const params = useLocalSearchParams<{
     category?: string | string[];
     task?: string | string[];
+    atlasPlatform?: string | string[];
   }>();
   const { categories, tasks, isLoading, errorMessage, addTask, updateTask } = useTodos();
   const requestedCategory = Array.isArray(params.category) ? params.category[0] : params.category;
   const requestedTask = Array.isArray(params.task) ? params.task[0] : params.task;
   const isEditing = params.task !== undefined;
+  const [atlasPlatform, setAtlasPlatform] = useState<string | null>(() => {
+    const initial = !isEditing && typeof params.atlasPlatform === 'string' ? params.atlasPlatform.trim() : '';
+    return initial.length > 0 && initial.length <= 120 ? initial : null;
+  });
+  const [platformChanged, setPlatformChanged] = useState(false);
   const taskId = useMemo(() => {
     if (!requestedTask || !/^[1-9]\d*$/.test(requestedTask)) {
       return null;
@@ -100,6 +107,8 @@ export default function AddTaskScreen() {
 
     setTitle(editingTask.title);
     setNotes(editingTask.notes ?? '');
+    setAtlasPlatform(editingTask.atlasPlatform ?? null);
+    setPlatformChanged(false);
     setCategoryId(editingTask.categoryId);
     setSelectedDueDate(dateFromLocalDateKey(editingTask.dueAt));
     setOriginalDueAt(editingTask.dueAt);
@@ -208,6 +217,8 @@ export default function AddTaskScreen() {
       const input = {
         title,
         notes,
+        // Omission on an unrelated edit lets a concurrent synced change survive.
+        ...(!isEditing || platformChanged ? { atlasPlatform } : {}),
         categoryId,
         dueAt,
         isStarred,
@@ -314,6 +325,9 @@ export default function AddTaskScreen() {
             value={notes}
           />
         </View>
+
+        <TaskAtlasPlatform value={atlasPlatform} disabled={isSaving}
+          onChange={value => { setAtlasPlatform(value); setPlatformChanged(true); }} />
 
         <View style={styles.formSection}>
           <Text selectable style={styles.sectionTitle}>

@@ -29,7 +29,7 @@ const input = (overrides = {}) => ({ title: '每月还款', notes: '保留备注
 test('fresh migration creates no demo todos and recurrence defaults to none', async (t) => {
   const db = createDatabase(t);
   await databaseFunctions.migrateDatabase(db);
-  assert.equal((await db.getFirstAsync('PRAGMA user_version')).user_version, 7);
+  assert.equal((await db.getFirstAsync('PRAGMA user_version')).user_version, 8);
   assert.equal((await databaseFunctions.getTasks(db)).length, 0);
   const result = await databaseFunctions.insertTask(db, input({ repeatRule: undefined }));
   const task = (await databaseFunctions.getTasks(db))[0];
@@ -69,7 +69,7 @@ test('an interrupted version 6 migration resumes without duplicate columns or lo
   await databaseFunctions.insertTask(db, input());
   await db.execAsync('ALTER TABLE todo_items DROP COLUMN recurrence_anchor_due_at; PRAGMA user_version = 5;');
   await databaseFunctions.migrateDatabase(db);
-  assert.equal((await db.getFirstAsync('PRAGMA user_version')).user_version, 7);
+  assert.equal((await db.getFirstAsync('PRAGMA user_version')).user_version, 8);
   assert.equal((await databaseFunctions.getTasks(db))[0].title, '每月还款');
 });
 
@@ -92,6 +92,31 @@ test('completion keeps its history and generates one child with the original mon
   await databaseFunctions.toggleTaskCompletion(db, rows[1].id);
   const grandchild = await db.getFirstAsync('SELECT * FROM todo_items WHERE recurrence_parent_id = ?', rows[1].id);
   assert.equal(grandchild.due_at, '2096-03-31');
+});
+
+test('v7 to v8 platform links start unlinked, preserve omitted edits, propagate on recurrence and explicitly clear', async t => {
+  const db = createDatabase(t);
+  await databaseFunctions.migrateDatabase(db);
+  const { lastInsertRowId: id } = await databaseFunctions.insertTask(db, input());
+  await db.execAsync('ALTER TABLE todo_items DROP COLUMN atlas_platform; PRAGMA user_version = 7;');
+  await databaseFunctions.migrateDatabase(db);
+  assert.equal((await databaseFunctions.getTasks(db))[0].atlasPlatform, null);
+  await databaseFunctions.updateTask(db, { id, ...input({ atlasPlatform: ' Apple ' }) });
+  await databaseFunctions.updateTask(db, { id, ...input({ title: '保留关联' }) });
+  assert.equal((await databaseFunctions.getTasks(db))[0].atlasPlatform, 'Apple');
+  await assert.rejects(databaseFunctions.updateTask(db, { id, ...input({ atlasPlatform: 'a'.repeat(121) }) }), /关联平台/);
+  await Promise.all(Array.from({length: 3}, () => databaseFunctions.toggleTaskCompletion(db, id, true)));
+  const rows = await databaseFunctions.getTasks(db);
+  assert.equal(rows.length, 2);
+  assert.ok(rows.find(t => t.id === id).completedAt);
+  const child = rows.find(t => t.id !== id);
+  assert.equal(child.atlasPlatform, 'Apple');
+  assert.equal(child.completedAt, null);
+  await databaseFunctions.updateTask(db, { id: child.id, ...input({ atlasPlatform: null }) });
+  assert.equal((await databaseFunctions.getTasks(db)).find(t => t.id === child.id).atlasPlatform, null);
+  await db.execAsync('PRAGMA user_version = 7;'); // interrupted after successful ALTER
+  await databaseFunctions.migrateDatabase(db);
+  assert.equal((await databaseFunctions.getTasks(db)).find(t => t.id === id).atlasPlatform, 'Apple');
 });
 
 test('rapid undo/re-complete reuses its generated child and never deletes an edited occurrence', async (t) => {

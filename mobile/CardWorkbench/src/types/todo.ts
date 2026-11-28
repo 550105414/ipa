@@ -15,6 +15,7 @@ export type TodoTask = {
   title: string;
   notes: string | null;
   label: string | null;
+  atlasPlatform?: string | null;
   categoryId: string;
   categoryName: string;
   categoryColor: string;
@@ -31,6 +32,8 @@ export type TodoTask = {
 export type NewTodoInput = {
   title: string;
   notes?: string;
+  /** undefined retains an existing association; null removes it. */
+  atlasPlatform?: string | null;
   categoryId: string;
   isStarred: boolean;
   dueAt: string | null;

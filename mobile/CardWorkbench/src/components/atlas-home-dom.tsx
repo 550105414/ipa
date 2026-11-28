@@ -7,12 +7,18 @@ import { platformCatalog, resolvePlatform } from '@/atlas-vendor/catalog';
 import { atlasControlSvg } from '@/atlas-vendor/controls';
 import legal from '@/atlas-vendor/legal.generated.json';
 import type { AtlasHomeRecord } from '@/lib/atlas-home-model';
+import type { AtlasTodoRow } from '@/lib/atlas-todos';
 import { atlasIndex, type IdentityNode, type SiteNode } from '@/lib/atlas-home-ui';
 import { atlasKindLabels, maskAtlasValue } from '@/lib/credential-atlas-bindings';
 import './atlas-home.css';
 
 type Props = {
   records: AtlasHomeRecord[];
+  todos: AtlasTodoRow[];
+  todoState: 'ready' | 'loading' | 'error';
+  onEditTodo: (id: number) => Promise<void>;
+  onCompleteTodo: (id: number) => Promise<void>;
+  onAddTodo: (platform: string) => Promise<void>;
   onOpen: (id: string) => Promise<void>;
   onAdd: (platform: string) => Promise<void>;
   onSync: () => Promise<void>;
@@ -31,6 +37,57 @@ function PlatformIcon({ name, website = '' }: { name: string; website?: string }
   const preset = resolvePlatform(name, website);
   return preset ? <img className="aa-icon" alt="" src={preset.icon} /> :
     <span className="aa-icon fallback" aria-hidden>{Array.from(name)[0] || '·'}</span>;
+}
+const todoPeriod = { overdue: '逾期', today: '今天', future: '未来', undated: '未设日期' } as const;
+const todoBatch = 4;
+type TodoActions = {
+  edit: (id: number) => void;
+  complete: (id: number) => Promise<boolean>;
+};
+function TodoLine({ row, edit, complete, showPlatform }: TodoActions & { row: AtlasTodoRow; showPlatform: boolean }) {
+  const claimed = useRef(false);
+  const [pending, setPending] = useState(false);
+  const mark = async () => {
+    if (claimed.current) return;
+    claimed.current = true;
+    setPending(true);
+    // On success the native provider removes this row. Keep it disarmed until
+    // then, even if the bridge promise settles before new props arrive.
+    if (!await complete(row.id)) { claimed.current = false; setPending(false); }
+  };
+  return <li className="aa-todo-row" aria-busy={pending}>
+    <button className="aa-todo-check" disabled={pending} aria-label={'完成待办：' + row.title} onClick={() => void mark()}>
+      <span aria-hidden>{pending ? '✓' : ''}</span>
+    </button>
+    <button className="aa-todo-edit" disabled={pending} aria-label={'编辑待办：' + row.title} onClick={() => edit(row.id)}>
+      <b>{row.title}</b>
+      <small><span data-period={row.period}>{todoPeriod[row.period]}</span>
+        {row.period !== 'undated' && row.dueLabel ? ' · ' + row.dueLabel : ''}
+        {showPlatform && row.platformName ? ' · ' + row.platformName : ''}
+      </small>
+    </button>
+  </li>;
+}
+function TodoList({ rows, state, platform, add, edit, complete }: TodoActions & {
+  rows: AtlasTodoRow[]; state: Props['todoState']; platform?: string; add: () => void;
+}) {
+  const [limit, setLimit] = useState(todoBatch);
+  const heading = platform ? '关联待办' : '今日待办';
+  const platformTooLong = Boolean(platform && platform.length > 120);
+  return <section className="aa-todos" aria-label={heading}>
+    <div className="aa-todo-head">
+      <h2>{heading}{state === 'ready' && <small aria-label={rows.length + ' 项未完成'}>{rows.length}</small>}</h2>
+      <button className="aa-pill" disabled={platformTooLong} aria-describedby={platformTooLong ? 'aa-platform-name-limit' : undefined}
+        aria-label={platform ? '为' + platform + '添加待办' : '添加待办'} onClick={add}>＋ 待办</button>
+    </div>
+    {platformTooLong && <p className="aa-todo-hint" id="aa-platform-name-limit">此平台名称超过 120 个字符，请先缩短名称。</p>}
+    {state !== 'ready' ? <p className="aa-todo-hint" role="status">{state === 'loading' ? '正在读取待办…' : '暂时无法读取待办，请到「计划」重试。'}</p>
+      : !rows.length ? <p className="aa-todo-hint">{platform ? '这个平台还没有未完成的待办。' : '没有今日或逾期的待办。'}</p>
+      : <><ul className="aa-todo-list">{rows.slice(0, limit).map(row =>
+        <TodoLine key={row.id} row={row} showPlatform={!platform} edit={edit} complete={complete} />)}</ul>
+        {rows.length > limit && <button className="aa-todo-more" onClick={() => setLimit(v => v + todoBatch)}>
+          再显示 {Math.min(todoBatch, rows.length - limit)} 条待办</button>}</>}
+  </section>;
 }
 function PageControls({ page, size, update, label }: { page: number; size: number; update: (p: number) => void; label: string }) {
   const count = Math.ceil(size / PAGE);
@@ -84,15 +141,15 @@ function MapBoard({ identities, sites, present, onSite }: { identities: Identity
   </>;
 }
 
-export default function AtlasHomeDom({ records, onOpen, onAdd, onSync }: Props) {
-  const model = useMemo(() => atlasIndex(records), [records]);
+export default function AtlasHomeDom({ records, todos, todoState, onEditTodo, onCompleteTodo, onAddTodo, onOpen, onAdd, onSync }: Props) {
+  const model = useMemo(() => atlasIndex(records, todoState === 'ready' ? todos : []), [records, todos, todoState]);
   const [tab, setTab] = useState<Tab>('wallet');
   const [layer, setLayer] = useState<'search' | 'add' | null>(null);
   const [query, setQuery] = useState('');
   const [clear, setClear] = useState(false);
   const [selected, setSelected] = useState('');
   const [siteKey, setSiteKey] = useState('');
-  const [error, setError] = useState(false);
+  const [error, setError] = useState('');
   const busy = useRef(false);
   const searchInput = useRef<HTMLInputElement>(null);
   const deck = useRef<HTMLDivElement>(null);
@@ -112,10 +169,14 @@ export default function AtlasHomeDom({ records, onOpen, onAdd, onSync }: Props) 
     searchInput.current?.focus();
     return () => document.removeEventListener('keydown', escape);
   }, [layer]);
-  const act = async (action: () => Promise<void>) => {
-    if (busy.current) return;
-    busy.current = true; setClear(false); setError(false); close();
-    try { await action(); } catch { setError(true); } finally { busy.current = false; }
+  const act = async (action: () => Promise<void>, failure = '无法打开请求的页面，请重试。') => {
+    if (busy.current) return false;
+    busy.current = true; setClear(false); setError(''); close();
+    try { await action(); return true; } catch { setError(failure); return false; } finally { busy.current = false; }
+  };
+  const todoActions: TodoActions = {
+    edit: id => void act(() => onEditTodo(id)),
+    complete: id => act(() => onCompleteTodo(id), '未能完成这条待办，请重试。'),
   };
   const selectSite = (s: SiteNode) => { setSiteKey(s.key); setTab('sites'); close(); };
   const search = lower(query);
@@ -153,8 +214,9 @@ export default function AtlasHomeDom({ records, onOpen, onAdd, onSync }: Props) 
       <main className="aa-main" key={tab}>
         <h1>{tab === 'wallet' ? '账号' : titles[tab]}</h1>
         <p className="aa-summary">{model.identities.length} 个身份 · {model.sites.length} 个平台 · {records.length} 个账号</p>
-        {error && <p role="alert">无法打开请求的页面，请重试。</p>}
+        {error && <p role="alert">{error}</p>}
         {tab === 'wallet' && <>
+          <TodoList key="today" rows={model.todayTodos} state={todoState} add={() => void act(() => onAddTodo(''))} {...todoActions} />
           {active ? <>
             <div className="aa-wallet" ref={deck} onScroll={track}>
               {model.identities.map((node,i) => <button className={'aa-wcard ' + node.kind} key={node.key} aria-pressed={active.key === node.key}
@@ -186,8 +248,9 @@ export default function AtlasHomeDom({ records, onOpen, onAdd, onSync }: Props) 
         </>}
         {tab === 'sites' && <>
           {site ? <><div className="aa-block-head"><h2>{site.name}</h2><button className="aa-link" onClick={() => setSiteKey('')}>全部平台</button></div>
-            {site.records.map(row)}</> : model.sites.length ? model.sites.map(s => <button className="aa-reel" key={s.key} onClick={() => selectSite(s)}>
-              <PlatformIcon name={s.name} website={s.website} /><span><b>{s.name}</b><small>{s.records.length} 个账号 · {s.identities.size} 个绑定身份</small></span><span aria-hidden>›</span>
+            <TodoList key={site.key} rows={model.siteTodos.get(site.key) ?? []} state={todoState} platform={site.name} add={() => void act(() => onAddTodo(site.name))} {...todoActions} />
+            {site.records.length ? site.records.map(row) : <p className="aa-empty">这个平台还没有保存的账号。</p>}</> : model.sites.length ? model.sites.map(s => <button className="aa-reel" key={s.key} onClick={() => selectSite(s)}>
+              <PlatformIcon name={s.name} website={s.website} /><span><b>{s.name}</b><small>{s.records.length} 个账号 · {s.identities.size} 个绑定身份{todoState === 'ready' && model.siteTodos.has(s.key) ? ' · ' + model.siteTodos.get(s.key)!.length + ' 项待办' : ''}</small></span><span aria-hidden>›</span>
             </button>) : <p className="aa-empty">还没有平台，点击右上角＋添加。</p>}
         </>}
         {tab === 'graph' && <MapBoard identities={model.identities} sites={model.sites} present={present} onSite={selectSite} />}

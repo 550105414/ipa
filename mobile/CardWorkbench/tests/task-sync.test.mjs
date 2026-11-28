@@ -139,7 +139,7 @@ test('synchronous throws and a failed pass with an already-queued edit remain re
 });
 
 test('an edit during a delayed PATCH stays pending and is uploaded in a fresh pass even with the same timestamp', async (t) => {
-  const { db, id } = await seededDatabase(t);
+  const { db, id } = await seededDatabase(t, { atlasPlatform: '私有关联平台' });
   await db.runAsync("UPDATE todo_items SET remote_id = 'remote-1', updated_at = 'same-timestamp' WHERE id = ?", id);
   const started = deferred();
   const release = deferred();
@@ -162,6 +162,8 @@ test('an edit during a delayed PATCH stays pending and is uploaded in a fresh pa
   assert.equal(row.due_at, '2026-11-07');
   assert.equal(row.sync_state, 'synced');
   assert.equal(row.notes, '仅本机备注');
+  assert.equal(row.atlas_platform, '私有关联平台');
+  assert.equal(JSON.stringify(server.requests).includes('私有关联平台'), false);
   assert.equal(server.tasks.get('remote-1').title, '最后一次编辑');
   assert.equal(server.tasks.get('remote-1').due_at, '2026-11-06T16:00:00.000Z');
   assert.equal(server.requests.filter((item) => item.method === 'PATCH').length, 2);

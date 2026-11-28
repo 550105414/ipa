@@ -66,6 +66,7 @@ type TodoContextValue = {
   addTask: (input: NewTodoInput) => Promise<number>;
   updateTask: (input: UpdateTodoInput) => Promise<void>;
   toggleCompleted: (id: number) => Promise<void>;
+  completeTask: (id: number) => Promise<void>;
   toggleStarred: (id: number) => Promise<void>;
 };
 
@@ -325,6 +326,11 @@ export function TodoProvider({ children }: PropsWithChildren) {
     [database, publishMutationImmediately],
   );
 
+  const completeTask = useCallback(async (id: number) => {
+    await toggleTaskCompletion(database, id, true);
+    await publishMutationImmediately();
+  }, [database, publishMutationImmediately]);
+
   const toggleStarred = useCallback(
     async (id: number) => {
       await toggleTaskStar(database, id);
@@ -350,6 +356,7 @@ export function TodoProvider({ children }: PropsWithChildren) {
       addTask,
       updateTask,
       toggleCompleted,
+      completeTask,
       toggleStarred,
     }),
     [
@@ -367,6 +374,7 @@ export function TodoProvider({ children }: PropsWithChildren) {
       reminderError,
       tasks,
       toggleCompleted,
+      completeTask,
       toggleStarred,
       updateTask,
     ],

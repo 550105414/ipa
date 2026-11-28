@@ -9,6 +9,8 @@ export type SyncTask = {
   notes: string | null; label: string | null; categoryId: string; isStarred: boolean;
   dueAt: string | null; repeatRule: 'none' | 'daily' | 'weekly' | 'monthly';
   coreDueAt?: string | null;
+  /** Absent for unlinked tasks; only present inside v3 encrypted documents. */
+  atlasPlatform?: string;
   recurrenceAnchorDueAt: string | null; recurrenceParentRemoteId: string | null;
 };
 export type SyncCredential = {
@@ -18,12 +20,14 @@ export type SyncCredential = {
 export type SyncRecord = {
   kind: SyncKind; id: string; deleted: boolean; data: SyncCategory | SyncTask | SyncCredential | null;
 };
-export type SyncDocument = { version: 1 | 2; records: SyncRecord[] };
+export type SyncDocument = { version: 1 | 2 | 3; records: SyncRecord[] };
 
 // Only the encrypted document gains a version. Transport, keys, account
 // scope, record IDs and v1 fingerprints remain unchanged. Old clients stop
 // before they can re-export records without the new binding fields.
-export function makeSyncDocument(records: SyncRecord[], minimum: 1 | 2 = 1): SyncDocument {
+export function makeSyncDocument(records: SyncRecord[], minimum: SyncDocument['version'] = 1): SyncDocument {
+  if (minimum === 3 || records.some(r => r.kind === 'task' && !r.deleted && (r.data as SyncTask).atlasPlatform !== undefined))
+    return { version: 3, records };
   const needsBindings = records.some(r => r.kind === 'credential' && !r.deleted
     && (r.data as SyncCredential).secret.bindings !== undefined);
   return { version: minimum === 2 || needsBindings ? 2 : 1, records };
@@ -88,7 +92,7 @@ export function mergeSyncDocuments(local: SyncDocument, remote: SyncDocument, ba
     if (chosen) records.push(chosen);
   }
   if (conflicts.length) throw new AccountSyncConflict(conflicts);
-  return makeSyncDocument(records, remote.version === 2 ? 2 : local.version);
+  return makeSyncDocument(records, remote.version >= local.version ? remote.version : local.version);
 }
 
 function text(value: unknown, maximum = 100_000): value is string { return typeof value === 'string' && value.length <= maximum; }
@@ -97,7 +101,7 @@ function validId(value: unknown): value is string { return typeof value === 'str
 
 /** Treat authenticated but incompatible/corrupted JSON as an error, never as an empty vault. */
 export function validateSyncDocument(value: unknown): SyncDocument {
-  if (!value || typeof value !== 'object' || ![1, 2].includes((value as SyncDocument).version) || !Array.isArray((value as SyncDocument).records)) throw new Error('同步数据格式不兼容，已停止导入。');
+  if (!value || typeof value !== 'object' || ![1, 2, 3].includes((value as SyncDocument).version) || !Array.isArray((value as SyncDocument).records)) throw new Error('同步数据格式不兼容，已停止导入。');
   const document = value as SyncDocument;
   if (document.records.length > 30_000) throw new Error('同步记录过多，已停止导入。');
   const seen = new Set<string>();
@@ -114,12 +118,14 @@ export function validateSyncDocument(value: unknown): SyncDocument {
     if (!data || typeof data !== 'object') throw new Error('同步记录内容缺失。');
     if (record.kind === 'task') {
       const task = data as SyncTask;
+      if (task.atlasPlatform !== undefined && (document.version < 3 || !text(task.atlasPlatform, 120)
+        || !task.atlasPlatform || task.atlasPlatform !== task.atlasPlatform.trim())) throw new Error('待办关联平台与同步版本不兼容，已停止导入。');
       if (!nullableText(task.notes) || !nullableText(task.label) || !validId(task.categoryId) || typeof task.isStarred !== 'boolean' || !nullableText(task.dueAt) || !(task.coreDueAt === undefined || nullableText(task.coreDueAt)) || !nullableText(task.recurrenceAnchorDueAt) || !(task.recurrenceParentRemoteId === null || validId(task.recurrenceParentRemoteId)) || !['none', 'daily', 'weekly', 'monthly'].includes(task.repeatRule)) throw new Error('待办同步字段无效。');
     } else if (record.kind === 'credential') {
       const entry = data as SyncCredential;
       const secret = entry.secret;
       if (!text(entry.platformName, 1000) || !validId(entry.categoryId) || !text(entry.icon, 200) || !text(entry.createdAt, 100) || !text(entry.updatedAt, 100) || !secret || !['account', 'password', 'email', 'nickname', 'website', 'notes'].every((key) => text(secret[key as keyof typeof secret])) || !Array.isArray(secret.tags) || secret.tags.length > 100 || !secret.tags.every((tag) => text(tag, 1000))) throw new Error('密码库同步字段无效。');
-      if (secret.bindings !== undefined && (document.version !== 2 || !readBindingPayload(secret.bindings).length)) throw new Error('账号绑定数据与同步版本不兼容，已停止导入。');
+      if (secret.bindings !== undefined && (document.version < 2 || !readBindingPayload(secret.bindings).length)) throw new Error('账号绑定数据与同步版本不兼容，已停止导入。');
     } else {
       const category = data as SyncCategory;
       if (!text(category.name, 1000) || !text(category.color, 100) || !text(category.tint, 100) || !text(category.icon, 200) || !Number.isSafeInteger(category.sortOrder)) throw new Error('分类同步字段无效。');

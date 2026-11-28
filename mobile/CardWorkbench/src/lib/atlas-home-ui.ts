@@ -1,12 +1,15 @@
 import type { AtlasHomeRecord } from './atlas-home-model';
+import type { AtlasTodoRow } from './atlas-todos';
 
 type Binding = AtlasHomeRecord['bindings'][number];
 export type IdentityNode = Binding & { key: string; apps: Set<string> };
 export type SiteNode = { key: string; name: string; website: string; records: AtlasHomeRecord[]; identities: Set<string> };
 export const identityKey = (b: Binding) => b.kind + ':' + b.value;
-export function atlasIndex(records: readonly AtlasHomeRecord[]) {
+export function atlasIndex(records: readonly AtlasHomeRecord[], todos: readonly AtlasTodoRow[] = []) {
   const byIdentity = new Map<string, IdentityNode>();
   const bySite = new Map<string, SiteNode>();
+  const siteTodos = new Map<string, AtlasTodoRow[]>();
+  const todayTodos: AtlasTodoRow[] = [];
   for (const entry of records) {
     const name = entry.platformName.trim() || '未命名平台';
     const key = name.toLowerCase();
@@ -21,5 +24,16 @@ export function atlasIndex(records: readonly AtlasHomeRecord[]) {
       site.identities.add(id);
     }
   }
-  return { identities: [...byIdentity.values()], sites: [...bySite.values()], bySite };
+  for (const todo of todos) {
+    if (todo.period === 'overdue' || todo.period === 'today') todayTodos.push(todo);
+    const key = todo.platformKey;
+    if (!key || !todo.platformName) continue;
+    if (!bySite.has(key)) {
+      // A linked task does not assert that the user owns an account here.
+      bySite.set(key, { key, name: todo.platformName, website: '', records: [], identities: new Set() });
+    }
+    const linked = siteTodos.get(key);
+    if (linked) linked.push(todo); else siteTodos.set(key, [todo]);
+  }
+  return { identities: [...byIdentity.values()], sites: [...bySite.values()], bySite, siteTodos, todayTodos };
 }

@@ -1,5 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import type { CredentialSecret } from '@/types/credential';
+import { readBindingPayload } from './credential-binding-payload';
 
 export type SyncKind = 'task' | 'credential' | 'todo-category' | 'credential-category';
 export type SyncCategory = { name: string; color: string; tint: string; icon: string; sortOrder: number };
@@ -11,12 +13,21 @@ export type SyncTask = {
 };
 export type SyncCredential = {
   platformName: string; categoryId: string; icon: string; createdAt: string; updatedAt: string;
-  secret: { account: string; password: string; email: string; nickname: string; website: string; notes: string; tags: string[] };
+  secret: CredentialSecret;
 };
 export type SyncRecord = {
   kind: SyncKind; id: string; deleted: boolean; data: SyncCategory | SyncTask | SyncCredential | null;
 };
-export type SyncDocument = { version: 1; records: SyncRecord[] };
+export type SyncDocument = { version: 1 | 2; records: SyncRecord[] };
+
+// Only the encrypted document gains a version. Transport, keys, account
+// scope, record IDs and v1 fingerprints remain unchanged. Old clients stop
+// before they can re-export records without the new binding fields.
+export function makeSyncDocument(records: SyncRecord[], minimum: 1 | 2 = 1): SyncDocument {
+  const needsBindings = records.some(r => r.kind === 'credential' && !r.deleted
+    && (r.data as SyncCredential).secret.bindings !== undefined);
+  return { version: minimum === 2 || needsBindings ? 2 : 1, records };
+}
 export type SyncBaseline = { kind: SyncKind; id: string; local_hash: string | null; remote_hash: string | null };
 export type SyncResolution = 'block' | 'local' | 'remote';
 
@@ -77,7 +88,7 @@ export function mergeSyncDocuments(local: SyncDocument, remote: SyncDocument, ba
     if (chosen) records.push(chosen);
   }
   if (conflicts.length) throw new AccountSyncConflict(conflicts);
-  return { version: 1, records };
+  return makeSyncDocument(records, remote.version === 2 ? 2 : local.version);
 }
 
 function text(value: unknown, maximum = 100_000): value is string { return typeof value === 'string' && value.length <= maximum; }
@@ -86,7 +97,7 @@ function validId(value: unknown): value is string { return typeof value === 'str
 
 /** Treat authenticated but incompatible/corrupted JSON as an error, never as an empty vault. */
 export function validateSyncDocument(value: unknown): SyncDocument {
-  if (!value || typeof value !== 'object' || (value as SyncDocument).version !== 1 || !Array.isArray((value as SyncDocument).records)) throw new Error('同步数据格式不兼容，已停止导入。');
+  if (!value || typeof value !== 'object' || ![1, 2].includes((value as SyncDocument).version) || !Array.isArray((value as SyncDocument).records)) throw new Error('同步数据格式不兼容，已停止导入。');
   const document = value as SyncDocument;
   if (document.records.length > 30_000) throw new Error('同步记录过多，已停止导入。');
   const seen = new Set<string>();
@@ -108,10 +119,11 @@ export function validateSyncDocument(value: unknown): SyncDocument {
       const entry = data as SyncCredential;
       const secret = entry.secret;
       if (!text(entry.platformName, 1000) || !validId(entry.categoryId) || !text(entry.icon, 200) || !text(entry.createdAt, 100) || !text(entry.updatedAt, 100) || !secret || !['account', 'password', 'email', 'nickname', 'website', 'notes'].every((key) => text(secret[key as keyof typeof secret])) || !Array.isArray(secret.tags) || secret.tags.length > 100 || !secret.tags.every((tag) => text(tag, 1000))) throw new Error('密码库同步字段无效。');
+      if (secret.bindings !== undefined && (document.version !== 2 || !readBindingPayload(secret.bindings).length)) throw new Error('账号绑定数据与同步版本不兼容，已停止导入。');
     } else {
       const category = data as SyncCategory;
       if (!text(category.name, 1000) || !text(category.color, 100) || !text(category.tint, 100) || !text(category.icon, 200) || !Number.isSafeInteger(category.sortOrder)) throw new Error('分类同步字段无效。');
     }
   }
-  return { version: 1, records: [...document.records].sort((a, b) => syncRecordKey(a).localeCompare(syncRecordKey(b))) };
+  return { version: document.version, records: [...document.records].sort((a, b) => syncRecordKey(a).localeCompare(syncRecordKey(b))) };
 }

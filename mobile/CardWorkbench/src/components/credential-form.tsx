@@ -2,7 +2,7 @@ import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import type { ComponentProps, ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -15,13 +15,19 @@ import {
 
 import { SymbolIcon } from '@/components/symbol-icon';
 import {
+  atlasKindLabels,
+  isValidCredentialBinding,
+  MAX_CREDENTIAL_BINDINGS,
+  normalizeCredentialBindings,
+} from '@/lib/credential-atlas-bindings';
+import {
   generateStrongPassword,
   getCredential,
   getCredentialCategories,
   saveCredential,
 } from '@/lib/credential-vault';
 import { colors, layout } from '@/theme/colors';
-import type { CredentialCategory } from '@/types/credential';
+import type { CredentialBinding, CredentialCategory } from '@/types/credential';
 
 const ICONS = [
   'key.fill',
@@ -33,6 +39,12 @@ const ICONS = [
   'globe',
   'lock.shield.fill',
 ] as const;
+
+type DraftBinding = CredentialBinding & { rowKey: number };
+const bindingKinds = ['email', 'phone', 'wechat', 'qq'] as const;
+const bindingHints: Record<CredentialBinding['kind'], string> = {
+  email: '输入绑定的邮箱', phone: '输入绑定的手机号', wechat: '输入微信号', qq: '输入 QQ 号',
+};
 
 export function CredentialForm({ credentialId }: { credentialId?: string }) {
   const database = useSQLiteContext();
@@ -48,6 +60,9 @@ export function CredentialForm({ credentialId }: { credentialId?: string }) {
   const [website, setWebsite] = useState('');
   const [tags, setTags] = useState('');
   const [notes, setNotes] = useState('');
+  const [bindings, setBindings] = useState<DraftBinding[]>([]);
+  const nextRowKey = useRef(0);
+  const [ready, setReady] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [length, setLength] = useState(20);
   const [useSymbols, setUseSymbols] = useState(true);
@@ -56,6 +71,7 @@ export function CredentialForm({ credentialId }: { credentialId?: string }) {
 
   useEffect(() => {
     let active = true;
+    setReady(false);
     void Promise.all([
       getCredentialCategories(database),
       credentialId ? getCredential(database, credentialId) : Promise.resolve(null),
@@ -63,7 +79,11 @@ export function CredentialForm({ credentialId }: { credentialId?: string }) {
       .then(([nextCategories, entry]) => {
         if (!active) return;
         setCategories(nextCategories);
-        if (!entry) return;
+        if (!entry) {
+          if (credentialId) setErrorMessage('这条密码记录已删除或不存在，请返回密码库。');
+          else setReady(true);
+          return;
+        }
         setPlatformName(entry.platformName);
         setCategoryId(entry.categoryId);
         setIcon(entry.icon);
@@ -74,6 +94,8 @@ export function CredentialForm({ credentialId }: { credentialId?: string }) {
         setWebsite(entry.website);
         setTags(entry.tags.join('，'));
         setNotes(entry.notes);
+        setBindings((entry.bindings ?? []).map((binding) => ({ ...binding, rowKey: nextRowKey.current++ })));
+        setReady(true);
       })
       .catch((error) => {
         if (active) setErrorMessage(error instanceof Error ? error.message : '密码资料读取失败');
@@ -101,8 +123,23 @@ export function CredentialForm({ credentialId }: { credentialId?: string }) {
   };
 
   const save = async () => {
-    if (!platformName.trim() || !account.trim() || !password) {
-      setErrorMessage('请填写平台名称、账号和密码。');
+    if (!ready || isSaving) return;
+    if (!platformName.trim()) {
+      setErrorMessage('请填写平台名称。');
+      return;
+    }
+    const invalidIndex = bindings.findIndex((binding) => !isValidCredentialBinding(binding));
+    if (invalidIndex !== -1) {
+      setErrorMessage(`第 ${invalidIndex + 1} 个绑定身份未填写完整或格式不正确，请修改或移除后再保存。`);
+      return;
+    }
+    const cleanBindings = normalizeCredentialBindings(bindings.map(({ kind, value }) => ({ kind, value })));
+    if (cleanBindings.length !== bindings.length) {
+      setErrorMessage('绑定身份有重复或超出数量限制，请检查后再保存。');
+      return;
+    }
+    if ((!account.trim() || !password) && cleanBindings.length === 0) {
+      setErrorMessage('请填写账号和密码；如果只想记录登录关系，请添加至少一个绑定身份。');
       return;
     }
     setIsSaving(true);
@@ -120,6 +157,7 @@ export function CredentialForm({ credentialId }: { credentialId?: string }) {
           nickname,
           website,
           notes,
+          ...(cleanBindings.length ? { bindings: cleanBindings } : {}),
           tags: tags.split(/[，,]/).map((tag) => tag.trim()).filter(Boolean),
         },
       });
@@ -131,6 +169,10 @@ export function CredentialForm({ credentialId }: { credentialId?: string }) {
       setIsSaving(false);
     }
   };
+
+  if (!ready) {
+    return <View style={styles.content}><Text selectable style={styles.fieldLabel}>{errorMessage ?? '正在读取密码库…'}</Text></View>;
+  }
 
   return (
     <ScrollView
@@ -150,8 +192,6 @@ export function CredentialForm({ credentialId }: { credentialId?: string }) {
           <SymbolIcon name="lock.shield.fill" color="#3A2B16" size={24} />
         </View>
       </View>
-
-      {errorMessage ? <Text selectable style={styles.error}>{errorMessage}</Text> : null}
 
       <FormSection title="基本信息">
         <Field label="平台名称" value={platformName} onChangeText={setPlatformName} placeholder="例如：微信、Steam、招商银行" />
@@ -236,6 +276,50 @@ export function CredentialForm({ credentialId }: { credentialId?: string }) {
         <Field label="备注" value={notes} onChangeText={setNotes} placeholder="选填" multiline />
       </FormSection>
 
+      <FormSection title="星图 · 绑定身份">
+        <Text style={styles.helper}>
+          登录资料里的邮箱和可识别的手机号会自动出现在星图里。还绑定了其他身份？可以在这里补充。只记录登录关系时，添加绑定身份即可，不必填写密码。
+        </Text>
+        <Text style={styles.helper}>跨设备使用前，请先更新两台手机的工作台。手动绑定同步后，旧版将不能继续加密同步。</Text>
+        {bindings.map((binding, index) => (
+          <View key={binding.rowKey} style={styles.bindingRow}>
+            <View style={styles.passwordHeader}>
+              <Text style={styles.fieldLabel}>身份 {index + 1}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel={`移除第 ${index + 1} 个绑定身份`} hitSlop={8}
+                onPress={() => setBindings((rows) => rows.filter((row) => row.rowKey !== binding.rowKey))}>
+                <Text style={styles.link}>移除</Text>
+              </Pressable>
+            </View>
+            <View style={styles.optionWrap}>
+              {bindingKinds.map((kind) => (
+                <Pressable key={kind} accessibilityRole="radio" accessibilityState={{ selected: binding.kind === kind }}
+                  style={[styles.kindChip, binding.kind === kind && styles.kindSelected]}
+                  onPress={() => setBindings((rows) => rows.map((row) => row.rowKey === binding.rowKey ? { ...row, kind } : row))}>
+                  <Text style={[styles.lengthText, binding.kind === kind && styles.lengthTextActive]}>{atlasKindLabels[kind]}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <TextInput
+              accessibilityLabel={`第 ${index + 1} 个绑定身份：${atlasKindLabels[binding.kind]}`}
+              value={binding.value}
+              onChangeText={(value) => setBindings((rows) => rows.map((row) => row.rowKey === binding.rowKey ? { ...row, value } : row))}
+              autoCorrect={false} autoCapitalize="none"
+              keyboardType={binding.kind === 'email' ? 'email-address' : binding.kind === 'phone' ? 'phone-pad' : binding.kind === 'qq' ? 'number-pad' : 'default'}
+              placeholder={bindingHints[binding.kind]} placeholderTextColor={colors.tertiaryLabel} style={styles.input}
+            />
+          </View>
+        ))}
+        {bindings.length < MAX_CREDENTIAL_BINDINGS ? (
+          <Pressable accessibilityRole="button" style={styles.addBinding} onPress={() => {
+            const row: DraftBinding = { rowKey: nextRowKey.current++, kind: 'email', value: '' };
+            setBindings((rows) => rows.length < MAX_CREDENTIAL_BINDINGS ? [...rows, row] : rows);
+          }}>
+            <Text style={styles.link}>＋ 添加绑定身份</Text>
+          </Pressable>
+        ) : <Text style={styles.helper}>最多可手动添加 {MAX_CREDENTIAL_BINDINGS} 个绑定身份。</Text>}
+      </FormSection>
+
+      {errorMessage ? <Text accessibilityRole="alert" selectable style={styles.error}>{errorMessage}</Text> : null}
       <Pressable disabled={isSaving} onPress={() => void save()} style={styles.saveButton}>
         <Text style={styles.saveText}>{isSaving ? '正在加密保存…' : '安全保存'}</Text>
       </Pressable>
@@ -278,6 +362,11 @@ const styles = StyleSheet.create({
   sectionTitle: { color: colors.label, fontSize: 18, fontWeight: '800' },
   field: { gap: 7 },
   fieldLabel: { color: colors.secondaryLabel, fontSize: 13, fontWeight: '600' },
+  helper: { color: colors.secondaryLabel, fontSize: 13, lineHeight: 20 },
+  bindingRow: { gap: 9, paddingTop: 12, borderTopColor: colors.separator, borderTopWidth: StyleSheet.hairlineWidth },
+  kindChip: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 12, backgroundColor: colors.cardMuted },
+  kindSelected: { backgroundColor: colors.blue },
+  addBinding: { minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.blueTint },
   input: { minHeight: 48, borderRadius: 15, borderCurve: 'continuous', paddingHorizontal: 14, color: colors.label, fontSize: 16, backgroundColor: colors.cardMuted },
   multiline: { minHeight: 92, paddingTop: 13, textAlignVertical: 'top' },
   optionWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

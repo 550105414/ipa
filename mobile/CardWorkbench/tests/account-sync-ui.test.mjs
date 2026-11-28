@@ -3,6 +3,8 @@ import test from 'node:test';
 
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 
+const atlas = await loadTypeScript('src/lib/credential-atlas-bindings.ts');
+
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -76,6 +78,8 @@ async function screenFixture(path, patch = {}) {
     '@/components/account-sync-progress': { AccountSyncProgress: 'AccountSyncProgress' },
     '@/components/symbol-icon': { SymbolIcon: 'SymbolIcon' },
     '@/components/account-sync-card': { AccountSyncCard: 'AccountSyncCard' },
+    '@/components/credential-atlas-panel': { CredentialAtlasPanel: 'CredentialAtlasPanel' },
+    '@/lib/credential-atlas-bindings': atlas,
     '@/lib/credential-vault': { getCredentials: () => state.readEntries?.() ?? Promise.resolve([entry('本机平台')]), getCredentialCategories: async () => [], getCredential: () => state.readEntry?.() ?? Promise.resolve(entry('本机平台')), deleteCredential: async () => undefined },
     '@/lib/account-sync-events': { subscribeAccountSyncChanges: (callback) => { state.listeners.add(callback); return () => state.listeners.delete(callback); } },
     '@/lib/account-sync': { syncCredentialVault: vaultSync, syncAccountData: async (...args) => { state.fullCalls ??= []; state.fullCalls.push(args); },

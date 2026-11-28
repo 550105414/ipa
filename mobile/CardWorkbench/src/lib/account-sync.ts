@@ -163,7 +163,7 @@ function queueOptions(pending: SyncOptions | null, incoming: SyncOptions): SyncO
 }
 
 const credentialRecord = (record: { kind: string }) => record.kind === 'credential' || record.kind === 'credential-category';
-const credentialsDocument = (document: SyncDocument): SyncDocument => ({ version: 1, records: document.records.filter(credentialRecord) });
+const credentialsDocument = (document: SyncDocument): SyncDocument => ({ version: document.version, records: document.records.filter(credentialRecord) });
 
 function identityFailure(error: unknown): boolean {
   if (error && typeof error === 'object' && 'status' in error && (error.status === 401 || error.status === 403)) return true;
@@ -302,7 +302,7 @@ async function performSync(database: SQLiteDatabase, options: SyncOptions): Prom
       // Preserve every remote task/category record, including tombstones and
       // unknown compatible fields, without writing task baselines locally.
       const merged = mode === 'credentials-only'
-        ? validateSyncDocument({ version: 1, records: [...opened.document.records.filter((record) => !credentialRecord(record)), ...mergedParticipants.records] })
+        ? validateSyncDocument({ version: mergedParticipants.version, records: [...opened.document.records.filter((record) => !credentialRecord(record)), ...mergedParticipants.records] })
         : mergedParticipants;
       let cloudRevision = cloud.revision;
       if (!cloud.envelope || opened.passwords.pending || canonicalJson(merged) !== canonicalJson(opened.document)) {

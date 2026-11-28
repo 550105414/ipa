@@ -12,6 +12,8 @@ import {
 } from 'react-native';
 
 import { SymbolIcon } from '@/components/symbol-icon';
+import { CredentialAtlasPanel } from '@/components/credential-atlas-panel';
+import { buildCredentialAtlas } from '@/lib/credential-atlas-bindings';
 import { getCredentialCategories, getCredentials } from '@/lib/credential-vault';
 import { AccountSyncCard } from '@/components/account-sync-card';
 import { subscribeAccountSyncChanges } from '@/lib/account-sync-events';
@@ -19,10 +21,16 @@ import { syncCredentialVault } from '@/lib/account-sync';
 import { colors, layout } from '@/theme/colors';
 import type { CredentialCategory, CredentialEntry } from '@/types/credential';
 
+type ListEntry = Pick<CredentialEntry, 'id' | 'platformName' | 'account' | 'email' | 'nickname' | 'website' | 'tags' | 'bindings' | 'categoryId' | 'categoryName' | 'categoryColor' | 'categoryTint' | 'icon'>;
+function forList({ id, platformName, account, email, nickname, website, tags, bindings, categoryId, categoryName, categoryColor, categoryTint, icon }: CredentialEntry): ListEntry {
+  return { id, platformName, account, email, nickname, website, tags, bindings, categoryId, categoryName, categoryColor, categoryTint, icon };
+}
+
 export default function PasswordsScreen() {
   const database = useSQLiteContext();
   const router = useRouter();
-  const [entries, setEntries] = useState<CredentialEntry[]>([]);
+  const [entries, setEntries] = useState<ListEntry[]>([]);
+  const [showAtlas, setShowAtlas] = useState(false);
   const [categories, setCategories] = useState<CredentialCategory[]>([]);
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
@@ -39,7 +47,7 @@ export default function PasswordsScreen() {
         getCredentialCategories(database),
       ]);
       if (!focused.current || generation !== loadGeneration.current) return;
-      setEntries(nextEntries);
+      setEntries(nextEntries.map(forList));
       setCategories(nextCategories);
       setErrorMessage(null);
     } catch (error) {
@@ -78,9 +86,13 @@ export default function PasswordsScreen() {
         entry.nickname,
         entry.website,
         ...entry.tags,
+        ...(entry.bindings ?? []).map((binding) => binding.value),
       ].some((value) => value.toLocaleLowerCase().includes(normalized));
     });
   }, [entries, query, selectedCategory]);
+
+  const cards = useMemo(() => showAtlas ? buildCredentialAtlas(entries) : [], [showAtlas, entries]);
+  const openEntry = (id: string) => router.push({ pathname: '/credential/[id]', params: { id } } as never);
 
   const refresh = async () => {
     setIsRefreshing(true);
@@ -100,100 +112,125 @@ export default function PasswordsScreen() {
       refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void refresh()} />}
       contentContainerStyle={styles.content}>
       <AccountSyncCard />
-      <View style={styles.topActions}>
-        <View style={styles.searchBox}>
-          <SymbolIcon name="magnifyingglass" color={colors.secondaryLabel} size={18} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            autoCorrect={false}
-            placeholder="搜索平台、账号、邮箱或标签"
-            placeholderTextColor={colors.tertiaryLabel}
-            style={styles.searchInput}
-          />
-        </View>
-        <Pressable
-          accessibilityLabel="新增密码"
-          onPress={() => router.push('/credential/new' as never)}
-          style={styles.addButton}>
-          <SymbolIcon name="plus" color={colors.white} size={22} />
-        </Pressable>
-      </View>
-
-      <View style={styles.overview}>
-        <View style={styles.overviewCopy}>
-          <Text selectable style={styles.overviewTitle}>密码总览</Text>
-          <Text selectable style={styles.overviewSubtitle}>已安全保存 {entries.length} 个账号</Text>
-        </View>
-        <Pressable onPress={() => router.push('/credential/new' as never)} style={styles.overviewButton}>
-          <Text style={styles.overviewButtonText}>新增账号</Text>
-        </Pressable>
-      </View>
-
-      <View style={styles.sectionHeader}>
-        <Text selectable style={styles.sectionTitle}>分类</Text>
-        {selectedCategory ? (
-          <Pressable onPress={() => setSelectedCategory(null)}>
-            <Text style={styles.clearText}>查看全部</Text>
-          </Pressable>
-        ) : null}
-      </View>
-      <View style={styles.categoryGrid}>
-        {categories.map((category) => {
-          const count = entries.filter((entry) => entry.categoryId === category.id).length;
-          const selected = selectedCategory === category.id;
-          return (
-            <Pressable
-              key={category.id}
-              onPress={() => setSelectedCategory(selected ? null : category.id)}
-              style={[
-                styles.categoryCard,
-                { backgroundColor: category.color, opacity: selectedCategory && !selected ? 0.5 : 1 },
-              ]}>
-              <View style={styles.categoryTop}>
-                <View style={styles.categoryIcon}>
-                  <SymbolIcon name={category.icon} color={colors.white} size={17} />
-                </View>
-                <Text selectable style={styles.categoryCount}>{count}</Text>
-              </View>
-              <Text selectable style={styles.categoryName}>{category.name}</Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      <Text selectable style={styles.sectionTitle}>账号</Text>
-      {errorMessage ? <Text selectable style={styles.error}>{errorMessage}</Text> : null}
-      <View style={styles.entryList}>
-        {filteredEntries.map((entry) => (
-          <Pressable
-            key={entry.id}
-            onPress={() => router.push({ pathname: '/credential/[id]', params: { id: entry.id } } as never)}
-            style={({ pressed }) => [styles.entryRow, { opacity: pressed ? 0.56 : 1 }]}>
-            <View style={[styles.entryIcon, { backgroundColor: entry.categoryTint }]}>
-              <SymbolIcon name={entry.icon} color={entry.categoryColor} size={21} />
-            </View>
-            <View style={styles.entryCopy}>
-              <Text selectable numberOfLines={1} style={styles.entryTitle}>{entry.platformName}</Text>
-              <Text selectable numberOfLines={1} style={styles.entryAccount}>{entry.account || entry.email}</Text>
-            </View>
-            <Text selectable style={[styles.entryCategory, { color: entry.categoryColor }]}>{entry.categoryName}</Text>
-            <SymbolIcon name="chevron.right" color={colors.tertiaryLabel} size={14} />
+      <View style={styles.modeBar}>
+        {['账号列表', '账号星图'].map((label, index) => (
+          <Pressable key={label} accessibilityRole="button" accessibilityState={{ selected: showAtlas === (index === 1) }}
+            style={[styles.modeButton, showAtlas === (index === 1) && styles.modeActive]} onPress={() => setShowAtlas(index === 1)}>
+            <Text style={[styles.modeText, showAtlas === (index === 1) && styles.modeSelected]}>{label}</Text>
           </Pressable>
         ))}
-        {filteredEntries.length === 0 ? (
-          <View style={styles.empty}>
-            <SymbolIcon name="key.slash" color={colors.tertiaryLabel} size={30} />
-            <Text selectable style={styles.emptyTitle}>{entries.length === 0 ? '还没有账号密码' : '没有匹配结果'}</Text>
-            <Text selectable style={styles.emptyText}>{entries.length === 0 ? '点击“新增账号”保存第一条资料' : '换个关键词或分类试试'}</Text>
-          </View>
-        ) : null}
       </View>
+      {errorMessage ? <Text selectable style={styles.error}>{errorMessage}</Text> : null}
+      {showAtlas ? (
+        <>
+          <CredentialAtlasPanel cards={cards} onOpenEntry={openEntry} />
+          <Pressable accessibilityRole="button" onPress={() => router.push('/credential/new' as never)} style={styles.atlasAdd}>
+            <Text style={styles.modeSelected}>＋ 新增账号与绑定</Text>
+          </Pressable>
+        </>
+      ) : (
+        <>
+          <View style={styles.topActions}>
+            <View style={styles.searchBox}>
+              <SymbolIcon name="magnifyingglass" color={colors.secondaryLabel} size={18} />
+              <TextInput
+                value={query}
+                onChangeText={setQuery}
+                autoCorrect={false}
+                placeholder="搜索平台、账号、邮箱或标签"
+                placeholderTextColor={colors.tertiaryLabel}
+                style={styles.searchInput}
+              />
+            </View>
+            <Pressable
+              accessibilityLabel="新增密码"
+              onPress={() => router.push('/credential/new' as never)}
+              style={styles.addButton}>
+              <SymbolIcon name="plus" color={colors.white} size={22} />
+            </Pressable>
+          </View>
+
+          <View style={styles.overview}>
+            <View style={styles.overviewCopy}>
+              <Text selectable style={styles.overviewTitle}>密码总览</Text>
+              <Text selectable style={styles.overviewSubtitle}>已安全保存 {entries.length} 个账号</Text>
+            </View>
+            <Pressable onPress={() => router.push('/credential/new' as never)} style={styles.overviewButton}>
+              <Text style={styles.overviewButtonText}>新增账号</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.sectionHeader}>
+            <Text selectable style={styles.sectionTitle}>分类</Text>
+            {selectedCategory ? (
+              <Pressable onPress={() => setSelectedCategory(null)}>
+                <Text style={styles.clearText}>查看全部</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          <View style={styles.categoryGrid}>
+            {categories.map((category) => {
+              const count = entries.filter((entry) => entry.categoryId === category.id).length;
+              const selected = selectedCategory === category.id;
+              return (
+                <Pressable
+                  key={category.id}
+                  onPress={() => setSelectedCategory(selected ? null : category.id)}
+                  style={[
+                    styles.categoryCard,
+                    { backgroundColor: category.color, opacity: selectedCategory && !selected ? 0.5 : 1 },
+                  ]}>
+                  <View style={styles.categoryTop}>
+                    <View style={styles.categoryIcon}>
+                      <SymbolIcon name={category.icon} color={colors.white} size={17} />
+                    </View>
+                    <Text selectable style={styles.categoryCount}>{count}</Text>
+                  </View>
+                  <Text selectable style={styles.categoryName}>{category.name}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text selectable style={styles.sectionTitle}>账号</Text>
+          <View style={styles.entryList}>
+            {filteredEntries.map((entry) => (
+              <Pressable
+                key={entry.id}
+                onPress={() => openEntry(entry.id)}
+                style={({ pressed }) => [styles.entryRow, { opacity: pressed ? 0.56 : 1 }]}>
+                <View style={[styles.entryIcon, { backgroundColor: entry.categoryTint }]}>
+                  <SymbolIcon name={entry.icon} color={entry.categoryColor} size={21} />
+                </View>
+                <View style={styles.entryCopy}>
+                  <Text selectable numberOfLines={1} style={styles.entryTitle}>{entry.platformName}</Text>
+                  <Text selectable numberOfLines={1} style={styles.entryAccount}>{entry.account || entry.email || entry.nickname || '关联登录'}</Text>
+                </View>
+                <Text selectable style={[styles.entryCategory, { color: entry.categoryColor }]}>{entry.categoryName}</Text>
+                <SymbolIcon name="chevron.right" color={colors.tertiaryLabel} size={14} />
+              </Pressable>
+            ))}
+            {filteredEntries.length === 0 ? (
+              <View style={styles.empty}>
+                <SymbolIcon name="key.slash" color={colors.tertiaryLabel} size={30} />
+                <Text selectable style={styles.emptyTitle}>{entries.length === 0 ? '还没有账号密码' : '没有匹配结果'}</Text>
+                <Text selectable style={styles.emptyText}>{entries.length === 0 ? '点击“新增账号”保存第一条资料' : '换个关键词或分类试试'}</Text>
+              </View>
+            ) : null}
+          </View>
+        </>
+      )}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  modeBar: { flexDirection: 'row', borderRadius: 16, padding: 3, backgroundColor: colors.cardMuted },
+  modeButton: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44, borderRadius: 13 },
+  modeActive: { backgroundColor: colors.card },
+  modeText: { color: colors.secondaryLabel, fontWeight: '600' },
+  modeSelected: { color: colors.blue, fontWeight: '800' },
+  atlasAdd: { alignItems: 'center', justifyContent: 'center', minHeight: 48, borderRadius: 15, backgroundColor: colors.blueTint },
   content: { width: '100%', maxWidth: 620, alignSelf: 'center', gap: 16, padding: layout.horizontalPadding, paddingBottom: 44 },
   topActions: { flexDirection: 'row', gap: 10 },
   searchBox: { minWidth: 0, flex: 1, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, borderRadius: 17, borderCurve: 'continuous', backgroundColor: colors.card },

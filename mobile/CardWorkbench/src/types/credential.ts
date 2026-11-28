@@ -7,6 +7,8 @@ export type CredentialCategory = {
   sortOrder: number;
 };
 
+export type CredentialBinding = { kind: 'email' | 'phone' | 'wechat' | 'qq'; value: string };
+
 export type CredentialSecret = {
   account: string;
   password: string;
@@ -15,6 +17,8 @@ export type CredentialSecret = {
   website: string;
   notes: string;
   tags: string[];
+  /** Explicit sign-in relationships; absent in legacy encrypted records. */
+  bindings?: CredentialBinding[];
 };
 
 export type CredentialEntry = CredentialSecret & {

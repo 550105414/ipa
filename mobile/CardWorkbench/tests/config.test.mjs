@@ -28,16 +28,16 @@ test('Expo iOS release configuration stays pinned', async () => {
   );
 
   assert.equal(appConfig.expo.name, '工作台');
-  assert.equal(appConfig.expo.version, '1.6.1');
+  assert.equal(appConfig.expo.version, '1.7.0');
   assert.equal(appConfig.expo.ios.bundleIdentifier, 'com.xiaoke.salesworkspace');
-  assert.equal(appConfig.expo.ios.buildNumber, '15');
+  assert.equal(appConfig.expo.ios.buildNumber, '16');
   assert.equal(appConfig.expo.ios.infoPlist.CFBundleDisplayName, '工作台');
   assert.equal(buildProperties?.[1]?.ios?.deploymentTarget, '16.1');
   assert.ok(appConfig.expo.plugins.includes('expo-sqlite'));
   assert.match(packageJson.dependencies.expo, /^~55\./);
-  assert.equal(packageJson.version, '1.6.1');
-  assert.equal(packageLock.version, '1.6.1');
-  assert.equal(packageLock.packages[''].version, '1.6.1');
+  assert.equal(packageJson.version, '1.7.0');
+  assert.equal(packageLock.version, '1.7.0');
+  assert.equal(packageLock.packages[''].version, '1.7.0');
   const iosWorkflow = await readFile(new URL('../../.github/workflows/build.yaml', projectRoot), 'utf8');
   assert.ok(iosWorkflow.includes(`APP_BUILD: "${appConfig.expo.ios.buildNumber}"`));
   assert.ok(iosWorkflow.includes(`APP_VERSION: ${appConfig.expo.version}`));

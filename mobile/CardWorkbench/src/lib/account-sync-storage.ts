@@ -3,7 +3,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { getCredentials } from './credential-vault';
 import { localDueToRemote } from './date';
-import { syncFingerprint, syncRecordKey, validateSyncDocument, type SyncBaseline, type SyncCategory, type SyncCredential, type SyncDocument, type SyncRecord, type SyncTask } from './account-sync-model';
+import { makeSyncDocument, syncFingerprint, syncRecordKey, validateSyncDocument, type SyncBaseline, type SyncCategory, type SyncCredential, type SyncDocument, type SyncRecord, type SyncTask } from './account-sync-model';
 
 type CategoryRow = { id: string; name: string; color: string; tint: string; icon: string; sort_order: number };
 type TaskRow = {
@@ -100,11 +100,11 @@ export async function captureAccountSyncSnapshot(database: SQLiteDatabase, guard
   for (const entry of credentials) records.push({ kind: 'credential', id: entry.id, deleted: false, data: {
     platformName: entry.platformName, categoryId: entry.categoryId, icon: entry.icon,
     createdAt: entry.createdAt, updatedAt: entry.updatedAt,
-    secret: { account: entry.account, password: entry.password, email: entry.email, nickname: entry.nickname, website: entry.website, notes: entry.notes, tags: entry.tags },
+    secret: { account: entry.account, password: entry.password, email: entry.email, nickname: entry.nickname, website: entry.website, notes: entry.notes, tags: entry.tags, ...(entry.bindings?.length ? { bindings: entry.bindings } : {}) },
   } });
   const existingIds = new Set(credentials.map((entry) => entry.id));
   for (const entry of deletedCredentials) if (!existingIds.has(entry.id)) records.push({ kind: 'credential', id: entry.id, deleted: true, data: null });
-  return { revision, document: validateSyncDocument({ version: 1, records }), taskRows, mode };
+  return { revision, document: validateSyncDocument(makeSyncDocument(records)), taskRows, mode };
 }
 
 async function rememberScope(database: SQLiteDatabase, scope: string, cloudRevision: number) {

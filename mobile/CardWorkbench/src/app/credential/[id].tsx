@@ -6,6 +6,7 @@ import { useCallback, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { SymbolIcon } from '@/components/symbol-icon';
+import { atlasKindLabels, getCredentialBindings } from '@/lib/credential-atlas-bindings';
 import { deleteCredential, getCredential } from '@/lib/credential-vault';
 import { subscribeAccountSyncChanges } from '@/lib/account-sync-events';
 import { syncCredentialVault } from '@/lib/account-sync';
@@ -77,6 +78,7 @@ export default function CredentialDetailScreen() {
     );
   }
 
+  const bindings = getCredentialBindings(entry);
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.content}>
       <View style={styles.identity}>
@@ -91,7 +93,7 @@ export default function CredentialDetailScreen() {
 
       <View style={styles.card}>
         <DetailRow label="账号" value={entry.account} onCopy={() => void copy('账号', entry.account)} />
-        <DetailRow
+        {entry.password ? <DetailRow
           label="密码"
           value={showPassword ? entry.password : '••••••••••••••••'}
           onCopy={() => void copy('密码', entry.password)}
@@ -100,11 +102,21 @@ export default function CredentialDetailScreen() {
               <SymbolIcon name={showPassword ? 'eye.slash' : 'eye'} color={colors.blue} size={19} />
             </Pressable>
           }
-        />
+        /> : <Text style={styles.notes}>仅记录登录关系，未保存密码。</Text>}
         <DetailRow label="邮箱" value={entry.email} onCopy={() => void copy('邮箱', entry.email)} />
         <DetailRow label="昵称" value={entry.nickname} onCopy={() => void copy('昵称', entry.nickname)} />
         <DetailRow label="网站" value={entry.website} onCopy={() => void copy('网站', entry.website)} />
       </View>
+
+      {bindings.length > 0 ? (
+        <View style={styles.card}>
+          <Text style={styles.sectionHeading}>星图 · 绑定身份</Text>
+          {bindings.map(({ kind, value }) => (
+            <DetailRow key={`${kind}:${value}`} label={atlasKindLabels[kind]} value={value}
+              onCopy={() => void copy(atlasKindLabels[kind], value)} />
+          ))}
+        </View>
+      ) : null}
 
       {entry.tags.length || entry.notes ? (
         <View style={styles.card}>
@@ -164,6 +176,7 @@ const styles = StyleSheet.create({
   category: { fontSize: 14, fontWeight: '700' },
   toast: { color: colors.blue, textAlign: 'center', fontSize: 13, fontWeight: '700' },
   card: { overflow: 'hidden', borderRadius: 22, borderCurve: 'continuous', paddingHorizontal: 16, backgroundColor: colors.card },
+  sectionHeading: { paddingTop: 16, color: colors.label, fontWeight: '700', fontSize: 16 },
   row: { minHeight: 57, flexDirection: 'row', alignItems: 'center', gap: 9, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
   rowLabel: { width: 72, color: colors.secondaryLabel, fontSize: 14 },
   rowValue: { minWidth: 0, flex: 1, color: colors.label, fontSize: 15, textAlign: 'right' },

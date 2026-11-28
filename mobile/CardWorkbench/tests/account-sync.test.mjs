@@ -4,13 +4,14 @@ import { createCipheriv, createDecipheriv, pbkdf2Sync, randomBytes, randomUUID }
 import test from 'node:test';
 
 import { loadTypeScript } from './helpers/load-typescript.mjs';
+import { bindingAdapter } from './helpers/binding-adapter.mjs';
 import { createDatabase } from './helpers/sqlite-bridge.mjs';
 
 const hashes = await import('@noble/hashes/sha2.js');
 const utils = await import('@noble/hashes/utils.js');
 const ciphers = await import('@noble/ciphers/aes.js');
 const pbkdf2 = await import('@noble/hashes/pbkdf2.js');
-const model = await loadTypeScript('src/lib/account-sync-model.ts', { '@noble/hashes/sha2.js': hashes, '@noble/hashes/utils.js': utils });
+const model = await loadTypeScript('src/lib/account-sync-model.ts', { '@noble/hashes/sha2.js': hashes, '@noble/hashes/utils.js': utils, './credential-binding-payload': bindingAdapter });
 const crypto = await loadTypeScript('src/lib/account-sync-crypto.ts', {
   '@noble/ciphers/aes.js': ciphers, '@noble/hashes/pbkdf2.js': pbkdf2, '@noble/hashes/sha2.js': hashes, '@noble/hashes/utils.js': utils,
   './account-sync-model': model,
@@ -127,7 +128,7 @@ async function storageFixture(t) {
   await databaseApi.migrateDatabase(db);
   const vault = deviceVault();
   const events = [];
-  const credentials = await loadTypeScript('src/lib/credential-vault.ts', { '@credential-vault': { default: vault }, '@/lib/account-sync-events': { emitAccountSyncChange: (event) => events.push(event) } });
+  const credentials = await loadTypeScript('src/lib/credential-vault.ts', { '@credential-vault': { default: vault }, '@/lib/account-sync-events': { emitAccountSyncChange: (event) => events.push(event) }, './credential-binding-payload': bindingAdapter });
   const storage = await loadTypeScript('src/lib/account-sync-storage.ts', { '@credential-vault': { default: vault }, './credential-vault': credentials, './date': dates, './account-sync-model': model });
   return { db, vault, credentials, storage, events };
 }
@@ -159,6 +160,49 @@ test('baseline fingerprints are device-encrypted in SQLite and authenticated to 
   assert.equal((await storage.loadAccountSyncBaselines(db, scope))[0].local_hash, model.syncFingerprint(record));
   await db.runAsync('UPDATE account_sync_baselines SET id = ?', randomUUID());
   await assert.rejects(storage.loadAccountSyncBaselines(db, scope));
+});
+
+test('legacy snapshots keep v1 and explicit identities survive encrypted-only device and cloud round trips', async (t) => {
+  const source = await storageFixture(t);
+  const target = await storageFixture(t);
+  const input = { id: entryId, platformName: 'Example', categoryId: 'work', icon: 'key.fill', secret };
+  await source.credentials.saveCredential(source.db, input);
+  const old = (await source.storage.captureAccountSyncSnapshot(source.db)).document;
+  assert.equal(old.version, 1);
+  assert.deepEqual(old.records.find(r => r.kind === 'credential').data.secret, secret);
+  const bindings = [{ kind: 'wechat', value: 'synthetic_wechat' }];
+  await source.credentials.saveCredential(source.db, { ...input, secret: { ...secret, password: '', bindings } });
+  const { document: changed } = await source.storage.captureAccountSyncSnapshot(source.db, undefined, 'credentials-only');
+  assert.equal(changed.version, 2);
+  const envelope = await crypto.encryptSyncDocument(password, scope, changed, rng);
+  assert.equal(envelope.version, 1);
+  assert.ok(!JSON.stringify(envelope).includes(bindings[0].value));
+  const downloaded = await crypto.decryptSyncDocument(password, scope, envelope);
+  await target.storage.applyAccountSyncDocument(target.db, scope, 1, await target.storage.captureAccountSyncSnapshot(target.db, undefined, 'credentials-only'), downloaded);
+  assert.ok(!JSON.stringify(await target.db.getAllAsync('SELECT * FROM credential_entries')).includes(bindings[0].value));
+  const read = await target.credentials.getCredential(target.db, entryId);
+  assert.deepEqual(read.bindings, bindings);
+  assert.equal(read.password, '');
+  for (const mode of ['all', 'credentials-only']) {
+    const output = (await target.storage.captureAccountSyncSnapshot(target.db, undefined, mode)).document;
+    assert.equal(output.version, 2);
+    assert.equal(model.syncFingerprint(output.records.find(r => r.kind === 'credential')), model.syncFingerprint(downloaded.records.find(r => r.kind === 'credential')));
+  }
+  await target.credentials.saveCredential(target.db, { ...input, secret: { ...read, bindings: [] } });
+  const cleared = (await target.storage.captureAccountSyncSnapshot(target.db, undefined, 'credentials-only')).document;
+  const merged = model.mergeSyncDocuments(cleared, changed, changed.records.map(baseline));
+  assert.equal(merged.version, 2, 'a once-upgraded remote document never silently downgrades');
+  assert.equal(Object.hasOwn(merged.records.find(r => r.kind === 'credential').data.secret, 'bindings'), false);
+});
+
+test('reject malformed identities before import and never allow legacy writers to misinterpret bound records', () => {
+  const bound = credential({ secret: { ...secret, bindings: [{ kind: 'qq', value: '12345678' }] } });
+  assert.throws(() => model.validateSyncDocument(document(bound)), /绑定/);
+  assert.doesNotThrow(() => model.validateSyncDocument({ version: 2, records: [bound] }));
+  for (const invalid of [null, {}, [], ['x'], [{ kind: 'unsupported', value: 'x' }], [{ kind: 'qq', value: '12345678', password: 'x' }], Array(17).fill({ kind: 'qq', value: '12345678' })]) {
+    assert.throws(() => model.validateSyncDocument({ version: 2, records: [credential({ secret: { ...secret, bindings: invalid } })] }), /绑定/);
+  }
+  assert.throws(() => model.validateSyncDocument({ version: 3, records: [] }), /不兼容/);
 });
 
 test('deletion tombstones survive sync and prevent credential resurrection', async (t) => {
@@ -534,9 +578,31 @@ const remoteTaskRecord = () => ({ kind: 'task', id: 'task-kept-remotely', delete
   repeatRule: 'none', recurrenceAnchorDueAt: null, recurrenceParentRemoteId: null, compatibleExtra: 'preserve-extra-field',
 } });
 
+test('full sync promotes v1 only for explicit bindings and remains v2 after the last unlink', async (t) => {
+  const fixture = await storageFixture(t);
+  const input = { id: entryId, platformName: 'Atlas', categoryId: 'work', icon: 'key.fill', secret };
+  await fixture.credentials.saveCredential(fixture.db, input);
+  const { state, api, db } = await controllerFixture(t, { database: fixture.db, storageAdapter: fixture.storage });
+  await api.syncAccountData(db);
+  assert.equal(state.remoteDocument.version, 1);
+  const bindings = [{ kind: 'qq', value: '12345678' }];
+  await fixture.credentials.saveCredential(fixture.db, { ...input, secret: { ...secret, bindings } });
+  await api.syncAccountData(db);
+  assert.equal(state.remoteDocument.version, 2);
+  assert.deepEqual(state.remoteDocument.records.find(r => r.kind === 'credential').data.secret.bindings, bindings);
+  await fixture.credentials.saveCredential(fixture.db, input);
+  await api.syncCredentialVault(db);
+  assert.equal(state.remoteDocument.version, 2);
+  assert.equal(Object.hasOwn(state.remoteDocument.records.find(r => r.kind === 'credential').data.secret, 'bindings'), false);
+  const writes = state.requests.filter(r => r.method === 'PUT').length;
+  await api.syncAccountData(db);
+  assert.equal(state.requests.filter(r => r.method === 'PUT').length, writes);
+});
+
 test('core failure syncs credentials with real crypto/SQLite while preserving remote tasks and unrelated damaged baselines', async (t) => {
   const fixture = await storageFixture(t);
-  await fixture.credentials.saveCredential(fixture.db, { id: entryId, platformName: '独立密码库', categoryId: 'work', icon: 'key.fill', secret });
+  const boundSecret = { ...secret, bindings: [{ kind: 'email', value: 'atlas@example.test' }] };
+  await fixture.credentials.saveCredential(fixture.db, { id: entryId, platformName: '独立密码库', categoryId: 'work', icon: 'key.fill', secret: boundSecret });
   await fixture.db.runAsync("INSERT INTO todo_items (title, category_id, remote_id, due_at, metadata_initialized) VALUES ('无关待办', 'work', 'task-kept-remotely', 'not-a-date', 1)");
   await fixture.db.runAsync("INSERT INTO account_sync_baselines (scope, kind, id, local_hash, remote_hash) VALUES (?, 'task', 'task-kept-remotely', 'unrelated-damaged-baseline', 'old-format')", scope);
   const tasksBefore = await fixture.db.getAllAsync('SELECT * FROM todo_items');
@@ -547,7 +613,8 @@ test('core failure syncs credentials with real crypto/SQLite while preserving re
   await api.syncAccountData(db);
   const decoded = await crypto.decryptSyncDocument(password, scope, state.cloud.envelope);
   assert.deepEqual(decoded.records.find((record) => record.kind === 'task'), remoteTask);
-  assert.deepEqual(decoded.records.find((record) => record.kind === 'credential').data.secret, secret);
+  assert.equal(decoded.version, 2);
+  assert.deepEqual(decoded.records.find((record) => record.kind === 'credential').data.secret, boundSecret);
   assert.deepEqual(await fixture.db.getAllAsync('SELECT * FROM todo_items'), tasksBefore);
   assert.deepEqual(await fixture.db.getAllAsync("SELECT * FROM account_sync_baselines WHERE kind='task'"), taskBaselinesBefore);
   assert.equal(api.getAccountSyncStatus().phase, 'partial');

@@ -6,12 +6,14 @@ import test from 'node:test';
 import ts from 'typescript';
 
 import { loadTypeScript } from './helpers/load-typescript.mjs';
+import { bindingAdapter } from './helpers/binding-adapter.mjs';
 
 const hashes = await import('@noble/hashes/sha2.js');
 const utils = await import('@noble/hashes/utils.js');
 const ciphers = await import('@noble/ciphers/aes.js');
 const pbkdf2 = await import('@noble/hashes/pbkdf2.js');
 const model = await loadTypeScript('src/lib/account-sync-model.ts', {
+  './credential-binding-payload': bindingAdapter,
   '@noble/hashes/sha2.js': hashes, '@noble/hashes/utils.js': utils,
 });
 const scope = 'a'.repeat(64);

@@ -2,6 +2,7 @@ import CredentialVault from '@credential-vault';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { emitAccountSyncChange } from '@/lib/account-sync-events';
+import { readBindingPayload } from './credential-binding-payload';
 
 import type {
   CredentialCategory,
@@ -169,6 +170,7 @@ async function decryptRow(row: CredentialRow): Promise<CredentialEntry> {
 }
 
 function normalizeSecret(secret: Partial<CredentialSecret>): CredentialSecret {
+  const bindings = readBindingPayload(secret.bindings);
   return {
     ...EMPTY_SECRET,
     account: String(secret.account ?? '').trim(),
@@ -180,5 +182,6 @@ function normalizeSecret(secret: Partial<CredentialSecret>): CredentialSecret {
     tags: Array.isArray(secret.tags)
       ? secret.tags.map((tag) => String(tag).trim()).filter(Boolean).slice(0, 12)
       : [],
+    ...(bindings.length ? { bindings } : {}),
   };
 }

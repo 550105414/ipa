@@ -8,8 +8,8 @@ const read = (path) => readFile(new URL(path, project), 'utf8');
 test('Android release identity, private data backup and permissions stay explicit', async () => {
   const { expo } = JSON.parse(await read('app.json'));
   assert.equal(expo.android.package, 'com.xiaoke.salesworkspace');
-  assert.equal(expo.android.versionCode, 18);
-  assert.equal(expo.version, '1.7.0');
+  assert.equal(expo.android.versionCode, 19);
+  assert.equal(expo.version, '1.7.1');
   assert.equal(expo.android.allowBackup, false);
   assert.ok(expo.android.permissions.includes('android.permission.SCHEDULE_EXACT_ALARM'));
   assert.ok(!expo.android.permissions.includes('android.permission.USE_EXACT_ALARM'));

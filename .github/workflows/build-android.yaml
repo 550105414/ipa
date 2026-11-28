@@ -22,8 +22,8 @@ jobs:
     env:
       CI: "1"
       APP_ID: com.xiaoke.salesworkspace
-      APP_VERSION: 1.7.0
-      APP_BUILD: "18"
+      APP_VERSION: 1.7.1
+      APP_BUILD: "19"
       SIGNING_CERT_SHA256: 7d3a7242735b21ba70ee25175c448c37f8eb0697d86746014d7fd802ca7ddf89
 
     steps:
@@ -127,6 +127,7 @@ jobs:
             echo 'Release APK must not be debuggable.' >&2
             exit 1
           fi
+          python3 scripts/verify-atlas-bundle.py "$output_apk"
           shasum -a 256 "$output_apk" | tee "$RUNNER_TEMP/android-logs/apk-sha256.log"
 
       - name: Upload installable APK

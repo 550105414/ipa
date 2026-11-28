@@ -46,11 +46,11 @@ const bindingHints: Record<CredentialBinding['kind'], string> = {
   email: '输入绑定的邮箱', phone: '输入绑定的手机号', wechat: '输入微信号', qq: '输入 QQ 号',
 };
 
-export function CredentialForm({ credentialId }: { credentialId?: string }) {
+export function CredentialForm({ credentialId, initialPlatform = '' }: { credentialId?: string; initialPlatform?: string }) {
   const database = useSQLiteContext();
   const router = useRouter();
   const [categories, setCategories] = useState<CredentialCategory[]>([]);
-  const [platformName, setPlatformName] = useState('');
+  const [platformName, setPlatformName] = useState(initialPlatform);
   const [categoryId, setCategoryId] = useState('other');
   const [icon, setIcon] = useState<string>('key.fill');
   const [account, setAccount] = useState('');

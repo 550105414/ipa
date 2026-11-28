@@ -28,8 +28,8 @@ jobs:
       # generated project name (`app`), not from this repository folder name.
       SCHEME: app
       WIDGET_TARGET: ExpoWidgetsTarget
-      APP_VERSION: 1.7.0
-      APP_BUILD: "16"
+      APP_VERSION: 1.7.1
+      APP_BUILD: "17"
       WIDGET_DISPLAY_NAME: 工作台待办
 
     steps:
@@ -676,6 +676,7 @@ jobs:
             exit 1
           fi
 
+          python3 scripts/verify-atlas-bundle.py "$ipa"
           shasum -a 256 "$ipa" | tee "$RUNNER_TEMP/logs-raw/ipa-sha256.log"
 
       - name: Collect build logs

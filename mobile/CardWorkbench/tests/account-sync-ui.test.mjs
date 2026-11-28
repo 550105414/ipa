@@ -4,6 +4,7 @@ import test from 'node:test';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 
 const atlas = await loadTypeScript('src/lib/credential-atlas-bindings.ts');
+const atlasHome = await loadTypeScript('src/lib/atlas-home-model.ts', { './credential-atlas-bindings': atlas });
 
 const deferred = () => {
   let resolve, reject;
@@ -72,19 +73,22 @@ async function screenFixture(path, patch = {}) {
     'react-native': { ...components, StyleSheet: { create: (styles) => styles, hairlineWidth: 1 },
       Alert: { alert: (...args) => { state.alerts.push(args); } },
       AppState: { addEventListener: (_, callback) => { state.appListeners.add(callback); return { remove: () => state.appListeners.delete(callback) }; } } },
-    'expo-router': { useRouter: () => ({ push() {}, replace() {} }), useLocalSearchParams: () => ({ id: 'entry-1' }), useFocusEffect: (callback) => { focusEffect = callback; } },
+    'expo-router': { useRouter: () => ({ push(target) { (state.routes ??= []).push(target); }, replace() {} }), useLocalSearchParams: () => ({ id: 'entry-1' }), useFocusEffect: (callback) => { focusEffect = callback; } },
+    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     'expo-sqlite': { useSQLiteContext: () => database },
     'expo-clipboard': { setStringAsync: async () => undefined },
     '@/components/account-sync-progress': { AccountSyncProgress: 'AccountSyncProgress' },
     '@/components/symbol-icon': { SymbolIcon: 'SymbolIcon' },
     '@/components/account-sync-card': { AccountSyncCard: 'AccountSyncCard' },
-    '@/components/credential-atlas-panel': { CredentialAtlasPanel: 'CredentialAtlasPanel' },
+    '@/components/atlas-home-dom': { default: 'AtlasHome' },
+    '@/lib/atlas-home-model': atlasHome,
     '@/lib/credential-atlas-bindings': atlas,
     '@/lib/credential-vault': { getCredentials: () => state.readEntries?.() ?? Promise.resolve([entry('本机平台')]), getCredentialCategories: async () => [], getCredential: () => state.readEntry?.() ?? Promise.resolve(entry('本机平台')), deleteCredential: async () => undefined },
     '@/lib/account-sync-events': { subscribeAccountSyncChanges: (callback) => { state.listeners.add(callback); return () => state.listeners.delete(callback); } },
     '@/lib/account-sync': { syncCredentialVault: vaultSync, syncAccountData: async (...args) => { state.fullCalls ??= []; state.fullCalls.push(args); },
       getAccountSyncStatus: () => state.status, subscribeAccountSyncStatus: () => () => {}, configureAccountSyncPassword: async () => {}, changeAccountSyncPassword: async () => {}, forgetAccountSyncPassword: async () => {} },
-    '@/lib/face-id-session': { subscribeToFaceIdSessionGranted: (callback) => { state.grants.add(callback); return () => state.grants.delete(callback); } },
+    '@/lib/face-id-session': { loadValidFaceIdSession: async () => state.locked ? null : Date.now()+10000, subscribeToFaceIdSessionRevocation: () => () => {},
+      subscribeToFaceIdSessionGranted: (callback) => { state.grants.add(callback); return () => state.grants.delete(callback); } },
     '@/providers/todo-provider': { useTodos: () => ({ refresh: async () => { state.refreshCalls += 1; await state.refresh?.(); } }) },
     '@/theme/colors': { colors: new Proxy({}, { get: () => '#000000' }), layout: { horizontalPadding: 16 } },
   });
@@ -119,20 +123,31 @@ test('global bridge starts vault independently of a never-finishing widget/task 
   assert.equal(fixture.state.grants.size, 0);
 });
 
-test('password list focus shows local records before cloud completion and pull-refresh calls only vault', async () => {
+const atlasSurface = (fixture) => find(fixture.render(), (node) => node.type === 'AtlasHome');
+test('offline icon matching receives only a hostname, never URL secrets or native-only fields', () => {
+  const record = { ...entry('示例'), website: 'https://user:synthetic@github.com/private/path?fake=marker#secret' };
+  for (const key of ['password','notes','tags']) Object.defineProperty(record, key, { get() { throw Error('native-only field read'); } });
+  assert.equal(atlasHome.toAtlasHomeRecord(record).website, 'github.com');
+  assert.equal(atlasHome.toAtlasHomeRecord({ ...entry('示例'), website: 'javascript:void(0)' }).website, '');
+});
+
+test('password entry opens Atlas immediately with local rows before cloud completion and guards native actions', async () => {
   const cloud = deferred();
   const fixture = await screenFixture('src/app/passwords.tsx', { synchronize: () => cloud.promise });
   fixture.render(); fixture.focus();
-  await eventually(() => text(fixture.render()).includes('本机平台'));
+  await eventually(() => atlasSurface(fixture)?.props.records[0]?.platformName === '本机平台');
   assert.equal(fixture.state.vaultCalls.length, 1, 'focus receives another device update even without an AppState transition');
-  const control = find(fixture.render(), (node) => node.type === 'RefreshControl');
-  control.props.onRefresh();
-  assert.equal(fixture.state.vaultCalls.length, 2);
-  assert.equal(fixture.state.refreshCalls, 0, 'password refresh never waits on TodoProvider/widget');
-  assert.match(text(fixture.render()), /本机平台/);
+  const view = atlasSurface(fixture).props;
+  assert.deepEqual(Object.keys(view.records[0]).sort(), ['account','bindings','id','platformName','website']);
+  await view.onOpen('not-in-this-vault');
+  assert.equal(fixture.state.routes, undefined);
+  await view.onOpen('entry-1'); await view.onAdd('GitHub'); await view.onSync();
+  assert.deepEqual(fixture.state.routes, [{pathname:'/credential/[id]',params:{id:'entry-1'}},{pathname:'/credential/new',params:{platform:'GitHub'}},'/sync']);
   cloud.resolve();
-  await eventually(() => find(fixture.render(), (node) => node.type === 'RefreshControl').props.refreshing === false);
   fixture.blur();
+  await view.onOpen('entry-1');
+  assert.equal(fixture.state.routes.length, 3);
+  assert.equal(atlasSurface(fixture), null);
 });
 
 test('password list import supersedes stale decrypt reads and blurred reads cannot repopulate the screen', async () => {
@@ -140,18 +155,28 @@ test('password list import supersedes stale decrypt reads and blurred reads cann
   const queue = [old, newer, late];
   const fixture = await screenFixture('src/app/passwords.tsx', { readEntries: () => queue.shift().promise });
   fixture.render(); fixture.focus();
+  await eventually(() => queue.length === 2);
   fixture.emit('imported');
   newer.resolve([entry('新导入的平台')]);
-  await eventually(() => text(fixture.render()).includes('新导入的平台'));
+  await eventually(() => atlasSurface(fixture)?.props.records[0]?.platformName === '新导入的平台');
   old.resolve([entry('旧读取不得回写')]);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.doesNotMatch(text(fixture.render()), /旧读取不得回写/);
+  assert.equal(atlasSurface(fixture).props.records[0].platformName, '新导入的平台');
   fixture.emit('local-changed');
   fixture.blur();
   late.resolve([entry('离开后不得回写')]);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.doesNotMatch(text(fixture.render()), /新导入的平台|离开后不得回写/);
+  assert.equal(atlasSurface(fixture), null);
   assert.equal(fixture.state.listeners.size, 0);
+});
+
+test('locked vault never passes records to the embedded screen', async () => {
+  let reads = 0;
+  const fixture = await screenFixture('src/app/passwords.tsx', { locked: true, readEntries: async () => { reads++; return [entry('locked')]; } });
+  fixture.render(); fixture.focus(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 0);
+  assert.equal(atlasSurface(fixture), null);
+  fixture.blur();
 });
 
 test('open credential detail refreshes imports/deletions and rejects old or blurred async results', async () => {
